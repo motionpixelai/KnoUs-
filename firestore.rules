@@ -127,7 +127,7 @@ service cloud.firestore {
         isValidString(data.gender, 1, 30) &&
         isValidString(data.city, 1, 60) &&
         isValidString(data.language, 1, 50) &&
-        isValidString(data.avatarUrl, 0, 300) &&
+        isValidString(data.avatarUrl, 0, 65000) &&
         isValidStringList(data.interests, 25) &&
         isValidStringList(data.vibeTags, 10) &&
         (!('selectedSlot' in data) || isValidString(data.selectedSlot, 0, 60)) &&
@@ -184,7 +184,7 @@ service cloud.firestore {
         data.approxLat is number && data.approxLat >= -90 && data.approxLat <= 90 &&
         data.approxLng is number && data.approxLng >= -180 && data.approxLng <= 180 &&
         isValidString(data.language, 1, 50) &&
-        isValidString(data.avatarUrl, 0, 300) &&
+        isValidString(data.avatarUrl, 0, 65000) &&
         isValidStringList(data.interests, 25) &&
         isValidStringList(data.vibeTags, 10) &&
         (!('selectedSlot' in data) || isValidString(data.selectedSlot, 0, 60)) &&
@@ -197,6 +197,40 @@ service cloud.firestore {
         data.accountStatus in ['active', 'restricted', 'banned'] &&
         isValidString(data.activeGroupId, 0, 128) &&
         (!('isSeeded' in data) || data.isSeeded is bool) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGalleryPhotos(arr) {
+      return arr is list &&
+        arr.size() <= 3 &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 90000)) &&
+        (arr.size() < 2 || (arr[1] is string && arr[1].size() <= 90000)) &&
+        (arr.size() < 3 || (arr[2] is string && arr[2].size() <= 90000));
+    }
+
+    function isValidMemberShowcase(data) {
+      return data.keys().hasAll([
+          'uid', 'firstName', 'city', 'ageBracket', 'verified', 'interests',
+          'mainPhoto', 'galleryPhotos', 'bioQuote', 'isPublished', 'accountStatus', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'firstName', 'city', 'ageBracket', 'verified', 'isCityHost',
+          'interests', 'mainPhoto', 'galleryPhotos', 'bioQuote', 'isPublished',
+          'accountStatus', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidString(data.firstName, 1, 40) &&
+        isValidString(data.city, 1, 60) &&
+        isValidString(data.ageBracket, 2, 20) &&
+        data.verified is bool &&
+        (!('isCityHost' in data) || data.isCityHost is bool) &&
+        isValidStringList(data.interests, 25) &&
+        isValidString(data.mainPhoto, 0, 65000) &&
+        isValidGalleryPhotos(data.galleryPhotos) &&
+        isValidString(data.bioQuote, 0, 280) &&
+        data.isPublished is bool &&
+        data.accountStatus in ['active', 'restricted', 'banned'] &&
+        (data.isPublished == false || data.accountStatus == 'active') &&
         data.updatedAt is timestamp;
     }
 
@@ -247,7 +281,7 @@ service cloud.firestore {
         isValidString(data.firstName, 1, 40) &&
         isValidString(data.ageBracket, 2, 20) &&
         isValidString(data.gender, 1, 30) &&
-        isValidString(data.avatarUrl, 0, 300) &&
+        isValidString(data.avatarUrl, 0, 65000) &&
         isValidStringList(data.sharedInterests, 15) &&
         isValidStringList(data.vibeTags, 10) &&
         data.verified is bool &&
@@ -380,7 +414,7 @@ service cloud.firestore {
         data.keys().hasOnly(['uid', 'firstName', 'avatarUrl', 'isCityHost', 'role', 'joinedAt']) &&
         isValidId(data.uid) &&
         isValidString(data.firstName, 1, 40) &&
-        isValidString(data.avatarUrl, 0, 300) &&
+        isValidString(data.avatarUrl, 0, 65000) &&
         data.isCityHost is bool &&
         data.role in ['host', 'member'] &&
         data.joinedAt is timestamp;
@@ -608,6 +642,71 @@ service cloud.firestore {
               'reliabilityScore', 'meetupsAttended', 'noShowCount', 'isCityHost',
               'activeGroupId', 'updatedAt'
             ])
+          )
+        );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /memberShowcases/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (
+        (existing().accountStatus == 'active' && existing().isPublished == true) ||
+        isOwner(userId) ||
+        isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        existing().isPublished == true ||
+        isAdmin()
+      );
+      allow create: if isValidId(userId) && isValidMemberShowcase(incoming()) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().uid == request.auth.uid &&
+            incoming().accountStatus == 'active' &&
+            (
+              !('isCityHost' in incoming()) ||
+              incoming().isCityHost == false ||
+              (
+                exists(/databases/$(database)/documents/memberProfiles/$(userId)) &&
+                get(/databases/$(database)/documents/memberProfiles/$(userId)).data.isCityHost == true
+              )
+            ) &&
+            (
+              incoming().verified == false ||
+              (
+                exists(/databases/$(database)/documents/memberProfiles/$(userId)) &&
+                get(/databases/$(database)/documents/memberProfiles/$(userId)).data.verified == true
+              )
+            )
+          )
+        );
+      allow update: if isValidId(userId) && isValidMemberShowcase(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            existing().accountStatus == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'firstName', 'city', 'ageBracket', 'verified', 'isCityHost',
+              'interests', 'mainPhoto', 'galleryPhotos', 'bioQuote', 'isPublished', 'updatedAt'
+            ]) &&
+            (
+              !('isCityHost' in incoming()) ||
+              incoming().isCityHost == false ||
+              (('isCityHost' in existing()) && existing().isCityHost == true) ||
+              (
+                exists(/databases/$(database)/documents/memberProfiles/$(userId)) &&
+                get(/databases/$(database)/documents/memberProfiles/$(userId)).data.isCityHost == true
+              )
+            ) &&
+            (
+              incoming().verified == false ||
+              existing().verified == true ||
+              (
+                exists(/databases/$(database)/documents/memberProfiles/$(userId)) &&
+                get(/databases/$(database)/documents/memberProfiles/$(userId)).data.verified == true
+              )
+            )
           )
         );
       allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());

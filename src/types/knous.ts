@@ -14,6 +14,7 @@ export type OnboardingStep =
 
 export type MemberTab =
   | 'home'
+  | 'community'
   | 'group'
   | 'chat'
   | 'clubs'
@@ -33,6 +34,9 @@ export interface UserProfile {
   city: string;
   language: string;
   avatarUrl: string;
+  galleryPhotos?: string[];
+  bioQuote?: string;
+  quotePublished?: boolean;
   interests: string[];
   vibeTags: string[];
   selectedSlot: string;
@@ -64,6 +68,22 @@ export interface UserProfile {
   leftGroup: boolean;
   accountStatus?: 'active' | 'restricted' | 'banned';
   activeGroupId?: string;
+}
+
+export interface MemberShowcase {
+  uid: string;
+  firstName: string;
+  city: string;
+  ageBracket: string;
+  verified: boolean;
+  isCityHost: boolean;
+  interests: string[];
+  mainPhoto: string;
+  galleryPhotos: string[];
+  bioQuote: string;
+  isPublished: boolean;
+  accountStatus: 'active' | 'restricted' | 'banned';
+  updatedAtLabel?: string;
 }
 
 export interface MemberPublicProfile {

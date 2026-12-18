@@ -17,10 +17,13 @@ import {
   CreditCard,
   Download,
   ExternalLink,
+  Eye,
   Flag,
   Gift,
+  Globe,
   Heart,
   HelpCircle,
+  ImagePlus,
   Lock,
   LogOut,
   Mail,
@@ -29,6 +32,8 @@ import {
   Navigation,
   Phone,
   Plus,
+  Quote,
+  Search,
   Send,
   Shield,
   ShieldAlert,
@@ -37,8 +42,11 @@ import {
   ThumbsUp,
   Ticket,
   Trash2,
+  Upload,
   UserCheck,
   Users,
+  X,
+  ZoomIn,
 } from 'lucide-react';
 import {
   CLUB_TOPICS,
@@ -66,6 +74,7 @@ import {
   cancelDodoSubscription,
   checkDiditVerificationDecision,
   checkDodoCheckoutStatus,
+  compressImageFileToDataUrl,
   createBillingReceipt,
   createDiditVerificationSession,
   createDodoCheckoutSession,
@@ -77,8 +86,10 @@ import {
   ensureStarterReceipt,
   fetchGroupAttendanceMarks,
   fetchIntegrationStatus,
+  fetchMemberShowcase,
   fetchNearbyPublicVenues,
   fetchPartnerVenues,
+  fetchPublishedShowcases,
   fetchTopicClubs,
   fetchUserConnections,
   fetchUserJoinedClubIds,
@@ -101,6 +112,7 @@ import {
   proposeGroupVenue,
   recordOwnAttendanceOutcome,
   redeemReferralCode,
+  saveMemberShowcase,
   saveUserAccount,
   sendClubChatMessage,
   sendConnectionChatMessage,
@@ -119,6 +131,7 @@ import {
   GroupMember,
   Language,
   MeetupCheckInState,
+  MemberShowcase,
   MemberTab,
   MutualConnection,
   NearbyVenueCandidate,
@@ -206,10 +219,14 @@ const TEXT = {
 };
 
 function sanitizeAvatarUrl(raw: string): string {
-  const trimmed = raw.trim().slice(0, 300);
-  if (!trimmed) return '';
-  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed.length > 90000) return '';
+  if (trimmed.startsWith('/src/assets/')) return trimmed;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
     return trimmed;
+  }
+  if (trimmed.startsWith('https://') || trimmed.startsWith('http://')) {
+    return trimmed.slice(0, 2000);
   }
   return '';
 }
@@ -226,6 +243,7 @@ const MemberAvatar: React.FC<{
   if (cleanUrl) {
     return (
       <SafeImage
+        key={cleanUrl}
         src={cleanUrl}
         alt={`${name} avatar`}
         fallbackLabel={initial}
@@ -598,6 +616,13 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
     if (activeTab === 'home' || activeTab === 'profile') {
       fetchUserReferrals(uid).then(setReferrals).catch(() => {});
     }
+    if (activeTab === 'community') {
+      setShowcaseLoading(true);
+      fetchPublishedShowcases()
+        .then(setPublishedShowcases)
+        .catch(() => {})
+        .finally(() => setShowcaseLoading(false));
+    }
     if (activeTab === 'clubs' || activeTab === 'chat') {
       fetchPartnerVenues(false).then(setPartnerVenues).catch(() => {});
     }
@@ -701,6 +726,148 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
   const [deleteStep, setDeleteStep] = useState<0 | 1 | 2>(0);
   const [profileSavedToast, setProfileSavedToast] = useState('');
   const [profileSubTab, setProfileSubTab] = useState<'details' | 'billing' | 'safety' | 'group' | 'privacy'>('details');
+
+  // Member Showcase (1 Main Photo + 3 Gallery Photos + 2-3 Line Quote + Publish)
+  const [publishedShowcases, setPublishedShowcases] = useState<MemberShowcase[]>([]);
+  const [showcaseLoading, setShowcaseLoading] = useState(false);
+  const [showcaseSearch, setShowcaseSearch] = useState('');
+  const [showcaseCityFilter, setShowcaseCityFilter] = useState<'all' | 'my_city'>('all');
+  const [viewingShowcaseMember, setViewingShowcaseMember] = useState<MemberShowcase | null>(null);
+  const [viewingShowcaseLoading, setViewingShowcaseLoading] = useState(false);
+  const [lightboxPhoto, setLightboxPhoto] = useState('');
+  const [photoUploadBusy, setPhotoUploadBusy] = useState(false);
+  const [showcaseSaveBusy, setShowcaseSaveBusy] = useState(false);
+  const [showcaseError, setShowcaseError] = useState('');
+
+  const openMemberShowcase = async (
+    targetUid: string,
+    fallback?: {
+      firstName: string;
+      city?: string;
+      ageBracket?: string;
+      avatarUrl?: string;
+      interests?: string[];
+      verified?: boolean;
+      isCityHost?: boolean;
+    }
+  ) => {
+    setViewingShowcaseLoading(true);
+    setViewingShowcaseMember({
+      uid: targetUid,
+      firstName: fallback?.firstName || 'Member',
+      city: fallback?.city || profile.city || 'Austin, Texas',
+      ageBracket: fallback?.ageBracket || '25–34',
+      verified: fallback?.verified ?? true,
+      isCityHost: Boolean(fallback?.isCityHost),
+      interests: fallback?.interests || [],
+      mainPhoto: sanitizeAvatarUrl(fallback?.avatarUrl || ''),
+      galleryPhotos: [],
+      bioQuote: '',
+      isPublished: true,
+      accountStatus: 'active',
+    });
+    try {
+      const existing = publishedShowcases.find((s) => s.uid === targetUid);
+      if (existing) {
+        setViewingShowcaseMember(existing);
+        return;
+      }
+      const remote = await fetchMemberShowcase(targetUid);
+      if (remote && (remote.isPublished || remote.uid === uid)) {
+        setViewingShowcaseMember(remote);
+      }
+    } finally {
+      setViewingShowcaseLoading(false);
+    }
+  };
+
+  const handleUploadMainPhoto = async (file: File | undefined) => {
+    if (!file) return;
+    setShowcaseError('');
+    setPhotoUploadBusy(true);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, 360, 45000);
+      setProfile((p) => ({...p, avatarUrl: dataUrl}));
+    } catch (err) {
+      setShowcaseError(err instanceof Error ? err.message : 'Could not upload main photo.');
+    } finally {
+      setPhotoUploadBusy(false);
+    }
+  };
+
+  const handleUploadGallerySlot = async (slotIndex: number, file: File | undefined) => {
+    if (!file) return;
+    setShowcaseError('');
+    setPhotoUploadBusy(true);
+    try {
+      const dataUrl = await compressImageFileToDataUrl(file, 640, 75000);
+      setProfile((p) => {
+        const current = [...(p.galleryPhotos || [])].slice(0, 3);
+        while (current.length < 3) current.push('');
+        current[slotIndex] = dataUrl;
+        return {...p, galleryPhotos: current.filter(Boolean).slice(0, 3)};
+      });
+    } catch (err) {
+      setShowcaseError(err instanceof Error ? err.message : 'Could not upload gallery photo.');
+    } finally {
+      setPhotoUploadBusy(false);
+    }
+  };
+
+  const handleSaveShowcaseAndProfile = async (nextPublishState?: boolean) => {
+    if (!firebaseUser) return;
+    setShowcaseError('');
+    setProfileSavedToast('');
+    setShowcaseSaveBusy(true);
+    try {
+      const cleanMain = sanitizeAvatarUrl(profile.avatarUrl);
+      const cleanGallery = (profile.galleryPhotos || [])
+        .map((g) => sanitizeAvatarUrl(g))
+        .filter(Boolean)
+        .slice(0, 3);
+      const cleanQuote = (profile.bioQuote || '').trim().slice(0, 280);
+      const finalPublish =
+        typeof nextPublishState === 'boolean' ? nextPublishState : Boolean(profile.quotePublished);
+
+      if (finalPublish && !cleanQuote && !cleanMain && cleanGallery.length === 0) {
+        setShowcaseError('Please add at least a Main Photo, a Gallery Photo, or a Quote before publishing.');
+        setShowcaseSaveBusy(false);
+        return;
+      }
+
+      const updated: UserProfile = {
+        ...profile,
+        avatarUrl: cleanMain,
+        galleryPhotos: cleanGallery,
+        bioQuote: cleanQuote,
+        quotePublished: finalPublish,
+      };
+      setProfile(updated);
+
+      await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', updated, activeGroupId);
+      await saveMemberShowcase(firebaseUser.uid, updated, {
+        mainPhoto: cleanMain,
+        galleryPhotos: cleanGallery,
+        bioQuote: cleanQuote,
+        isPublished: finalPublish,
+      });
+
+      const refreshed = await fetchPublishedShowcases().catch(() => publishedShowcases);
+      setPublishedShowcases(refreshed);
+
+      setProfileSavedToast(
+        finalPublish
+          ? 'Published! Your photos & quote are now live for verified KnoUs members.'
+          : 'Saved privately as a draft (not visible to others until you click Publish).'
+      );
+    } catch (err) {
+      setShowcaseError(
+        err instanceof Error ? err.message : 'Could not save your profile showcase.'
+      );
+    } finally {
+      setShowcaseSaveBusy(false);
+    }
+  };
 
   const googleCalendarHref = useMemo(() => {
     if (!liveGroup) return '#';
@@ -2450,6 +2617,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
               {(
                 [
                   ['home', 'Home'],
+                  ['community', 'Community'],
                   ['group', 'My Group'],
                   ['chat', '48h Room'],
                   ['clubs', 'Clubs & Perks'],
@@ -2515,6 +2683,316 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
       </div>
 
       <div className="max-w-7xl mx-auto px-5 md:px-8 py-8">
+        {/* COMMUNITY SHOWCASE FEED */}
+        {activeTab === 'community' && (
+          <div className="space-y-6">
+            <div className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-wider text-[#7C3AED] mb-1">
+                  Verified Member Profiles
+                </p>
+                <h2 className="font-display text-2xl md:text-3xl font-bold text-[#111114]">
+                  Community Photos &amp; Thoughts
+                </h2>
+                <p className="text-sm text-zinc-600 mt-1">
+                  Browse published photos and 2–3 line quotes shared by verified 18+ KnoUs members.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('profile');
+                    setProfileSubTab('details');
+                  }}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <ImagePlus className="w-4 h-4" />
+                  <span>{profile.quotePublished ? 'Edit My Published Profile' : 'Add Photos & Publish Quote'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Own Publication Status Banner */}
+            <div className="p-4 rounded-2xl bg-[#0B0B0D] text-white flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-3">
+                <MemberAvatar name={profile.name} avatarUrl={profile.avatarUrl} dark sizeClass="w-11 h-11" />
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-sm">{profile.name}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold ${
+                        profile.quotePublished
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                      }`}
+                    >
+                      {profile.quotePublished ? '● Published in Community' : '○ Draft Only (Private)'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    {profile.bioQuote
+                      ? `“${profile.bioQuote}”`
+                      : 'Add your main photo, up to 3 gallery photos, and a 2–3 line quote in your Profile.'}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-zinc-400">
+                  {(profile.galleryPhotos || []).length}/3 gallery photos
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('profile');
+                    setProfileSubTab('details');
+                  }}
+                  className="px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-semibold cursor-pointer"
+                >
+                  Manage Mine
+                </button>
+              </div>
+            </div>
+
+            {/* Filter & Search Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-3.5 rounded-2xl border border-zinc-200">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={showcaseSearch}
+                  onChange={(e) => setShowcaseSearch(e.target.value)}
+                  placeholder="Search members by name, city, quote, or interest..."
+                  className="w-full pl-10 pr-4 py-2 rounded-xl bg-zinc-50 border border-zinc-200 text-xs text-[#111114]"
+                />
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowcaseCityFilter('all')}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                    showcaseCityFilter === 'all'
+                      ? 'bg-[#111114] text-white'
+                      : 'bg-zinc-100 text-zinc-600 hover:text-[#111114]'
+                  }`}
+                >
+                  All Cities
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowcaseCityFilter('my_city')}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                    showcaseCityFilter === 'my_city'
+                      ? 'bg-[#111114] text-white'
+                      : 'bg-zinc-100 text-zinc-600 hover:text-[#111114]'
+                  }`}
+                >
+                  My City ({profile.city})
+                </button>
+              </div>
+            </div>
+
+            {showcaseLoading ? (
+              <div className="p-10 rounded-2xl bg-white border border-zinc-200 text-center text-sm text-zinc-500">
+                Loading published member profiles...
+              </div>
+            ) : (
+              (() => {
+                const needle = showcaseSearch.trim().toLowerCase();
+                const filteredShowcases = publishedShowcases.filter((item) => {
+                  if (profile.blockedMemberIds.includes(item.uid)) return false;
+                  if (
+                    showcaseCityFilter === 'my_city' &&
+                    item.city.toLowerCase() !== profile.city.toLowerCase()
+                  ) {
+                    return false;
+                  }
+                  if (!needle) return true;
+                  return (
+                    item.firstName.toLowerCase().includes(needle) ||
+                    item.city.toLowerCase().includes(needle) ||
+                    item.bioQuote.toLowerCase().includes(needle) ||
+                    item.interests.some((i) => i.toLowerCase().includes(needle))
+                  );
+                });
+
+                if (filteredShowcases.length === 0) {
+                  return (
+                    <div className="p-10 rounded-2xl bg-white border border-zinc-200 text-center space-y-3">
+                      <p className="font-display text-lg font-bold text-[#111114]">
+                        No published member profiles match yet
+                      </p>
+                      <p className="text-sm text-zinc-600 max-w-md mx-auto">
+                        Be the first in {profile.city} to upload your main photo, 3 gallery shots, and a 2–3 line quote and publish it live.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveTab('profile');
+                          setProfileSubTab('details');
+                        }}
+                        className="px-5 py-2.5 rounded-full bg-[#7C3AED] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        Publish My Profile
+                      </button>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {filteredShowcases.map((member) => {
+                      const mainSrc = sanitizeAvatarUrl(member.mainPhoto);
+                      const gallery = member.galleryPhotos
+                        .map((g) => sanitizeAvatarUrl(g))
+                        .filter(Boolean)
+                        .slice(0, 3);
+                      return (
+                        <div
+                          key={member.uid}
+                          className="rounded-3xl bg-white border border-zinc-200 overflow-hidden flex flex-col justify-between shadow-sm hover:shadow-md transition-shadow"
+                        >
+                          <div>
+                            {/* Main Photo Cover */}
+                            <div
+                              onClick={() =>
+                                mainSrc ? setLightboxPhoto(mainSrc) : openMemberShowcase(member.uid, member)
+                              }
+                              className="relative h-56 bg-[#141418] cursor-pointer group overflow-hidden"
+                            >
+                              {mainSrc ? (
+                                <SafeImage
+                                  key={mainSrc}
+                                  src={mainSrc}
+                                  alt={`${member.firstName} main photo`}
+                                  fallbackLabel={member.firstName}
+                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#1C1A24] to-[#0B0B0D] text-[#D8B4FE]">
+                                  <span className="font-display text-4xl font-bold">
+                                    {member.firstName.slice(0, 1).toUpperCase()}
+                                  </span>
+                                  <span className="text-[11px] text-zinc-400 mt-1">
+                                    Verified Member
+                                  </span>
+                                </div>
+                              )}
+                              <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
+                              <div className="absolute top-3 left-3 flex flex-wrap gap-1.5">
+                                {member.verified && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-sm text-emerald-300 text-[11px] font-semibold">
+                                    <CheckCircle2 className="w-3 h-3" /> Verified 18+
+                                  </span>
+                                )}
+                                {member.isCityHost && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#7C3AED]/90 text-white text-[11px] font-semibold">
+                                    ★ City Host
+                                  </span>
+                                )}
+                              </div>
+                              <div className="absolute bottom-3 left-4 right-4 flex items-end justify-between text-white">
+                                <div>
+                                  <h3 className="font-display text-xl font-bold leading-tight">
+                                    {member.firstName}
+                                    {member.uid === uid ? ' (You)' : ''}
+                                  </h3>
+                                  <p className="text-xs text-zinc-200 flex items-center gap-1">
+                                    <MapPin className="w-3 h-3" />
+                                    {member.city} · Age {member.ageBracket}
+                                  </p>
+                                </div>
+                                {mainSrc && (
+                                  <span className="p-1.5 rounded-full bg-black/50 text-white">
+                                    <ZoomIn className="w-3.5 h-3.5" />
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="p-5 space-y-4">
+                              {/* Published Quote / Thought */}
+                              {member.bioQuote ? (
+                                <div className="p-3.5 rounded-2xl bg-[#F6F6F9] border border-zinc-200/80">
+                                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-[#7C3AED] mb-1">
+                                    <Quote className="w-3 h-3" />
+                                    <span>Thought / Quote</span>
+                                  </div>
+                                  <p className="text-xs leading-relaxed text-[#111114] line-clamp-3">
+                                    “{member.bioQuote}”
+                                  </p>
+                                </div>
+                              ) : (
+                                <p className="text-xs text-zinc-400 italic">
+                                  No quote added yet.
+                                </p>
+                              )}
+
+                              {/* 3 Gallery Photos Strip */}
+                              {gallery.length > 0 && (
+                                <div>
+                                  <p className="text-[11px] font-semibold text-zinc-500 mb-1.5">
+                                    Photos ({gallery.length})
+                                  </p>
+                                  <div className="grid grid-cols-3 gap-2">
+                                    {gallery.map((photoSrc, idx) => (
+                                      <button
+                                        key={`${member.uid}-gal-${idx}`}
+                                        type="button"
+                                        onClick={() => setLightboxPhoto(photoSrc)}
+                                        className="relative h-20 rounded-xl overflow-hidden border border-zinc-200 cursor-pointer group"
+                                      >
+                                        <SafeImage
+                                          key={photoSrc}
+                                          src={photoSrc}
+                                          alt={`${member.firstName} photo ${idx + 1}`}
+                                          className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                        />
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* Interests */}
+                              {member.interests.length > 0 && (
+                                <div className="flex flex-wrap gap-1.5">
+                                  {member.interests.slice(0, 4).map((tag) => (
+                                    <span
+                                      key={tag}
+                                      className="px-2.5 py-1 rounded-lg bg-zinc-100 text-zinc-700 text-[11px] font-medium"
+                                    >
+                                      {tag}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="px-5 pb-5 pt-2 flex items-center justify-between gap-2 border-t border-zinc-100">
+                            <span className="text-[11px] text-zinc-400">
+                              Updated {member.updatedAtLabel || 'Recently'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openMemberShowcase(member.uid, member)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#111114] hover:bg-zinc-800 text-white text-xs font-semibold cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Open Profile</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()
+            )}
+          </div>
+        )}
+
         {/* HOME TAB */}
         {activeTab === 'home' && (
           <div className="grid lg:grid-cols-12 gap-6">
@@ -3089,22 +3567,25 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                           )}
                         </div>
 
-                        <div className="flex items-center justify-between">
-                          <span
-                            className={
-                              member.meetupCheckIn === 'home_safe'
-                                ? 'font-semibold text-emerald-700'
-                                : member.meetupCheckIn === 'checked_in'
-                                ? 'font-semibold text-[#7C3AED]'
-                                : 'text-zinc-500'
+                        <div className="flex items-center justify-between pt-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openMemberShowcase(member.id, {
+                                firstName: member.firstName,
+                                ageBracket: member.ageBracket,
+                                avatarUrl: member.avatarUrl,
+                                interests: member.sharedInterests,
+                                verified: member.verified,
+                                isCityHost: member.isCityHost,
+                              })
                             }
+                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#7C3AED] hover:underline cursor-pointer"
                           >
-                            {member.meetupCheckIn === 'home_safe'
-                              ? '✓ Returned home safe'
-                              : member.meetupCheckIn === 'checked_in'
-                              ? '✓ Checked in at venue'
-                              : 'Public places only'}
-                          </span>
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>View Photos &amp; Quote</span>
+                          </button>
+
                           <button
                             type="button"
                             onClick={async () => {
@@ -3124,6 +3605,24 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                           >
                             Block
                           </button>
+                        </div>
+
+                        <div className="flex items-center justify-between">
+                          <span
+                            className={
+                              member.meetupCheckIn === 'home_safe'
+                                ? 'font-semibold text-emerald-700'
+                                : member.meetupCheckIn === 'checked_in'
+                                ? 'font-semibold text-[#7C3AED]'
+                                : 'text-zinc-500'
+                            }
+                          >
+                            {member.meetupCheckIn === 'home_safe'
+                              ? '✓ Returned home safe'
+                              : member.meetupCheckIn === 'checked_in'
+                              ? '✓ Checked in at venue'
+                              : 'Public places only'}
+                          </span>
                         </div>
                       </div>
                     </div>
@@ -3923,13 +4422,31 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                             <div className="mt-2 rounded-xl border border-zinc-200 bg-[#F6F6F9] overflow-hidden">
                               <div className="px-3.5 py-2 bg-[#0B0B0D] text-white text-xs flex flex-wrap items-center justify-between gap-2">
                                 <span className="font-semibold">Club Discussion · Week {club.weekNumber}</span>
-                                <span className="text-zinc-400">
-                                  {clubMembers
-                                    .map((m) =>
-                                      m.isCityHost ? `${m.firstName} (City Host)` : m.firstName
-                                    )
-                                    .join(', ') || `${club.memberCount} members`}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  {clubMembers.length > 0 ? (
+                                    clubMembers.map((m) => (
+                                      <button
+                                        key={m.uid}
+                                        type="button"
+                                        onClick={() =>
+                                          openMemberShowcase(m.uid, {
+                                            firstName: m.firstName,
+                                            avatarUrl: m.avatarUrl,
+                                            city: club.city,
+                                            verified: true,
+                                            isCityHost: m.isCityHost,
+                                          })
+                                        }
+                                        className="px-2 py-0.5 rounded-full bg-white/10 hover:bg-[#7C3AED] text-zinc-200 hover:text-white text-[11px] font-medium transition-colors cursor-pointer"
+                                      >
+                                        {m.firstName}
+                                        {m.isCityHost ? ' ★' : ''}
+                                      </button>
+                                    ))
+                                  ) : (
+                                    <span className="text-zinc-400">{club.memberCount} members</span>
+                                  )}
+                                </div>
                               </div>
                               <div className="p-3.5 space-y-2 max-h-52 overflow-y-auto">
                                 {clubMessages.length === 0 ? (
@@ -4209,6 +4726,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
             ) : (
               <div className="grid md:grid-cols-2 gap-5 items-start">
                 {connections.map((conn) => {
+                  const otherUid = conn.uidA === uid ? conn.uidB : conn.uidA;
                   const otherName = conn.uidA === uid ? conn.nameB : conn.nameA;
                   const isChatOpen = activePairId === conn.pairId;
                   return (
@@ -4257,14 +4775,30 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-100">
-                        <button
-                          type="button"
-                          onClick={() => setActivePairId(isChatOpen ? '' : conn.pairId)}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#111114] hover:bg-zinc-800 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          <MessageCircle className="w-3.5 h-3.5" />
-                          <span>{isChatOpen ? 'Close Re-Meet Chat' : 'Open Re-Meet Chat'}</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setActivePairId(isChatOpen ? '' : conn.pairId)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#111114] hover:bg-zinc-800 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <MessageCircle className="w-3.5 h-3.5" />
+                            <span>{isChatOpen ? 'Close Re-Meet Chat' : 'Open Re-Meet Chat'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openMemberShowcase(otherUid, {
+                                firstName: otherName,
+                                interests: conn.sharedInterests,
+                                verified: true,
+                              })
+                            }
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-zinc-100 hover:bg-zinc-200 text-[#111114] text-xs font-semibold cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Photos &amp; Quote</span>
+                          </button>
+                        </div>
 
                         {conn.meetupsCompleted < 3 && (
                           <button
@@ -4898,42 +5432,253 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <div className="flex items-center justify-between mb-1.5">
-                      <label className="text-xs font-semibold text-zinc-400">
-                        Avatar Photo URL (Optional)
-                      </label>
-                      <div className="flex items-center gap-3 text-xs">
-                        {firebaseUser.photoURL && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setProfile((p) => ({
-                                ...p,
-                                avatarUrl: sanitizeAvatarUrl(firebaseUser.photoURL || ''),
-                              }))
-                            }
-                            className="font-semibold text-[#D8B4FE] hover:underline cursor-pointer"
-                          >
-                            Use Google Photo
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setProfile((p) => ({...p, avatarUrl: ''}))}
-                          className="text-zinc-400 hover:text-white cursor-pointer"
-                        >
-                          Initials Only
-                        </button>
+                  {/* SOCIAL PROFILE SHOWCASE: 1 MAIN PHOTO + 3 GALLERY PHOTOS + 2-3 LINE QUOTE + PUBLISH */}
+                  <div className="p-5 rounded-2xl bg-[#0B0B0D] border border-[#7C3AED]/30 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#D8B4FE]">
+                          Social Profile &amp; Community Card
+                        </p>
+                        <h3 className="font-display text-lg font-bold text-white">
+                          Main Photo, 3 Gallery Photos &amp; Quote
+                        </h3>
+                        <p className="text-xs text-zinc-400">
+                          Upload 1 main photo, up to 3 extra photos, and write a 2–3 line thought/quote. Click Publish to make it visible to all verified members.
+                        </p>
+                      </div>
+                      <span
+                        className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                          profile.quotePublished
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                        }`}
+                      >
+                        {profile.quotePublished ? '● Live & Public' : '○ Private Draft'}
+                      </span>
+                    </div>
+
+                    {/* 1. Main Profile Photo Uploader */}
+                    <div className="p-4 rounded-xl bg-[#141418] border border-white/10 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          <MemberAvatar
+                            name={profile.name}
+                            avatarUrl={profile.avatarUrl}
+                            dark
+                            sizeClass="w-14 h-14"
+                          />
+                          <div>
+                            <p className="text-xs font-semibold text-white">
+                              Main Profile Photo (1 Photo)
+                            </p>
+                            <p className="text-[11px] text-zinc-400">
+                              Shown on your avatar, groups, and community card.
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold cursor-pointer">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>{photoUploadBusy ? 'Compressing...' : 'Upload Photo'}</span>
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              disabled={photoUploadBusy}
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                handleUploadMainPhoto(file);
+                              }}
+                              className="hidden"
+                            />
+                          </label>
+                          {firebaseUser.photoURL && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setProfile((p) => ({
+                                  ...p,
+                                  avatarUrl: sanitizeAvatarUrl(firebaseUser.photoURL || ''),
+                                }))
+                              }
+                              className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-[#D8B4FE] font-semibold cursor-pointer"
+                            >
+                              Use Google Photo
+                            </button>
+                          )}
+                          {profile.avatarUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setProfile((p) => ({...p, avatarUrl: ''}))}
+                              className="px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 font-semibold cursor-pointer"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="url"
+                        value={
+                          profile.avatarUrl.startsWith('data:') ? '' : profile.avatarUrl
+                        }
+                        onChange={(e) => setProfile((p) => ({...p, avatarUrl: e.target.value}))}
+                        placeholder="Or paste an https:// image link (optional)"
+                        className="w-full px-3.5 py-2 rounded-xl bg-[#0B0B0D] border border-white/10 text-xs text-white"
+                      />
+                    </div>
+
+                    {/* 2. 3 Gallery Photos Uploader */}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-semibold text-zinc-300">
+                          3 Gallery Photos (Visible on Your Profile &amp; Community)
+                        </label>
+                        <span className="text-[11px] text-zinc-400">
+                          {(profile.galleryPhotos || []).filter(Boolean).length} / 3 uploaded
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-3">
+                        {[0, 1, 2].map((slotIdx) => {
+                          const slotUrl = sanitizeAvatarUrl(
+                            (profile.galleryPhotos || [])[slotIdx] || ''
+                          );
+                          return (
+                            <div
+                              key={`gallery-slot-${slotIdx}`}
+                              className="relative h-32 rounded-xl bg-[#141418] border border-dashed border-white/20 overflow-hidden flex flex-col items-center justify-center p-2 text-center"
+                            >
+                              {slotUrl ? (
+                                <>
+                                  <SafeImage
+                                    key={slotUrl}
+                                    src={slotUrl}
+                                    alt={`Gallery photo ${slotIdx + 1}`}
+                                    className="absolute inset-0 w-full h-full object-cover"
+                                  />
+                                  <div className="absolute inset-0 bg-black/35 opacity-0 hover:opacity-100 transition-opacity flex items-center justify-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setLightboxPhoto(slotUrl)}
+                                      aria-label={`Zoom photo ${slotIdx + 1}`}
+                                      className="p-1.5 rounded-full bg-black/70 text-white cursor-pointer"
+                                    >
+                                      <ZoomIn className="w-3.5 h-3.5" />
+                                    </button>
+                                    <label
+                                      title="Replace photo"
+                                      className="p-1.5 rounded-full bg-[#7C3AED] text-white cursor-pointer"
+                                    >
+                                      <Upload className="w-3.5 h-3.5" />
+                                      <input
+                                        type="file"
+                                        accept="image/jpeg,image/png,image/webp"
+                                        disabled={photoUploadBusy}
+                                        onChange={(e) => {
+                                          const file = e.target.files?.[0];
+                                          e.target.value = '';
+                                          handleUploadGallerySlot(slotIdx, file);
+                                        }}
+                                        className="hidden"
+                                      />
+                                    </label>
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove photo ${slotIdx + 1}`}
+                                      onClick={() =>
+                                        setProfile((p) => ({
+                                          ...p,
+                                          galleryPhotos: (p.galleryPhotos || []).filter(
+                                            (_, idx) => idx !== slotIdx
+                                          ),
+                                        }))
+                                      }
+                                      className="p-1.5 rounded-full bg-rose-600 text-white cursor-pointer"
+                                    >
+                                      <X className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </>
+                              ) : (
+                                <label className="w-full h-full flex flex-col items-center justify-center gap-1.5 cursor-pointer text-zinc-400 hover:text-white">
+                                  <ImagePlus className="w-5 h-5 text-[#D8B4FE]" />
+                                  <span className="text-[11px] font-semibold">
+                                    Add Photo {slotIdx + 1}
+                                  </span>
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    disabled={photoUploadBusy}
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0];
+                                      e.target.value = '';
+                                      handleUploadGallerySlot(slotIdx, file);
+                                    }}
+                                    className="hidden"
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
-                    <input
-                      type="url"
-                      value={profile.avatarUrl}
-                      onChange={(e) => setProfile((p) => ({...p, avatarUrl: e.target.value}))}
-                      placeholder="https://... (leave blank for monogram)"
-                      className="w-full px-4 py-3 rounded-xl bg-[#0B0B0D] border border-white/15 text-xs text-white"
-                    />
+
+                    {/* 3. 2-3 Line Thought / Quote ("Vichar") */}
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
+                          <Quote className="w-3.5 h-3.5 text-[#D8B4FE]" />
+                          <span>Your 2–3 Line Thought / Quote (Vichar)</span>
+                        </label>
+                        <span className="text-[11px] font-mono text-zinc-400">
+                          {(profile.bioQuote || '').length} / 280
+                        </span>
+                      </div>
+                      <textarea
+                        rows={3}
+                        maxLength={280}
+                        value={profile.bioQuote || ''}
+                        onChange={(e) =>
+                          setProfile((p) => ({...p, bioQuote: e.target.value.slice(0, 280)}))
+                        }
+                        placeholder="Write 2–3 lines about your favorite weekend vibe, a quote you live by, or what brings you to KnoUs..."
+                        className="w-full px-4 py-3 rounded-xl bg-[#141418] border border-white/15 text-xs leading-relaxed text-white placeholder:text-zinc-500"
+                      />
+                    </div>
+
+                    {showcaseError && (
+                      <p className="text-xs font-semibold text-rose-400">{showcaseError}</p>
+                    )}
+
+                    {/* Publish / Save Draft Controls */}
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      <button
+                        type="button"
+                        disabled={showcaseSaveBusy || photoUploadBusy}
+                        onClick={() => handleSaveShowcaseAndProfile(true)}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Globe className="w-3.5 h-3.5" />
+                        <span>
+                          {showcaseSaveBusy
+                            ? 'Saving...'
+                            : profile.quotePublished
+                            ? 'Update Published Profile'
+                            : 'Save & Publish Publicly'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={showcaseSaveBusy || photoUploadBusy}
+                        onClick={() => handleSaveShowcaseAndProfile(false)}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/15 disabled:opacity-50 text-zinc-200 text-xs font-semibold cursor-pointer"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>{profile.quotePublished ? 'Unpublish to Draft' : 'Save Draft'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div>
@@ -4983,23 +5728,14 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-4 pt-4 border-t border-white/10">
+                  <div className="flex flex-wrap items-center gap-4 pt-4 border-t border-white/10">
                     <button
                       type="button"
-                      onClick={async () => {
-                        const cleaned = {...profile, avatarUrl: sanitizeAvatarUrl(profile.avatarUrl)};
-                        setProfile(cleaned);
-                        await saveUserAccount(
-                          firebaseUser.uid,
-                          firebaseUser.email || '',
-                          cleaned,
-                          activeGroupId
-                        );
-                        setProfileSavedToast('Profile changes saved successfully to Firestore.');
-                      }}
-                      className="px-6 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs font-semibold cursor-pointer"
+                      disabled={showcaseSaveBusy || photoUploadBusy}
+                      onClick={() => handleSaveShowcaseAndProfile()}
+                      className="px-6 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                     >
-                      Save Profile Changes
+                      Save All Profile Changes
                     </button>
                     {profileSavedToast && (
                       <p className="text-xs font-semibold text-emerald-400">{profileSavedToast}</p>
@@ -5007,23 +5743,86 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                   </div>
                 </div>
 
-                <div className="lg:col-span-4 bg-[#141418] border border-white/10 text-white rounded-3xl p-6 space-y-6">
-                  <div>
-                    <h3 className="font-display text-lg font-bold mb-1">Member Summary</h3>
-                    <p className="text-xs text-zinc-400">Your standing in the community.</p>
+                <div className="lg:col-span-4 space-y-6">
+                  <div className="bg-[#141418] border border-white/10 text-white rounded-3xl p-6 space-y-4">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h3 className="font-display text-lg font-bold">Public Card Preview</h3>
+                        <p className="text-xs text-zinc-400">How members see your showcase</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('community')}
+                        className="text-xs font-semibold text-[#D8B4FE] hover:underline cursor-pointer"
+                      >
+                        Community →
+                      </button>
+                    </div>
+                    <div className="rounded-2xl bg-[#0B0B0D] border border-white/10 overflow-hidden">
+                      <div className="h-36 bg-[#1C1A24] relative">
+                        {sanitizeAvatarUrl(profile.avatarUrl) ? (
+                          <SafeImage
+                            key={sanitizeAvatarUrl(profile.avatarUrl)}
+                            src={sanitizeAvatarUrl(profile.avatarUrl)}
+                            alt={`${profile.name} preview`}
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[#D8B4FE] font-display text-3xl font-bold">
+                            {profile.name.slice(0, 1).toUpperCase()}
+                          </div>
+                        )}
+                      </div>
+                      <div className="p-4 space-y-3">
+                        <div>
+                          <p className="font-display font-bold text-base text-white">
+                            {profile.name}
+                          </p>
+                          <p className="text-[11px] text-zinc-400">{profile.city}</p>
+                        </div>
+                        <p className="text-xs text-zinc-300 italic">
+                          {profile.bioQuote
+                            ? `“${profile.bioQuote}”`
+                            : 'Your 2–3 line quote will appear here.'}
+                        </p>
+                        {(profile.galleryPhotos || []).filter(Boolean).length > 0 && (
+                          <div className="grid grid-cols-3 gap-1.5">
+                            {(profile.galleryPhotos || [])
+                              .map((g) => sanitizeAvatarUrl(g))
+                              .filter(Boolean)
+                              .slice(0, 3)
+                              .map((gSrc, idx) => (
+                                <SafeImage
+                                  key={`prev-${idx}-${gSrc.slice(0, 24)}`}
+                                  src={gSrc}
+                                  alt={`Preview ${idx + 1}`}
+                                  className="h-14 w-full rounded-lg object-cover"
+                                />
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                  <div className="space-y-3 text-xs">
-                    <div className="p-4 rounded-2xl bg-[#0B0B0D] border border-white/10 flex items-center justify-between">
-                      <span className="text-zinc-400">Reliability Score</span>
-                      <span className="font-mono font-bold text-[#D8B4FE] text-sm">{profile.reliabilityScore}/100</span>
+
+                  <div className="bg-[#141418] border border-white/10 text-white rounded-3xl p-6 space-y-6">
+                    <div>
+                      <h3 className="font-display text-lg font-bold mb-1">Member Summary</h3>
+                      <p className="text-xs text-zinc-400">Your standing in the community.</p>
                     </div>
-                    <div className="p-4 rounded-2xl bg-[#0B0B0D] border border-white/10 flex items-center justify-between">
-                      <span className="text-zinc-400">Meetups Attended</span>
-                      <span className="font-mono font-bold text-white text-sm">{profile.meetupsAttended}</span>
-                    </div>
-                    <div className="p-4 rounded-2xl bg-[#0B0B0D] border border-white/10 flex items-center justify-between">
-                      <span className="text-zinc-400">Verification Status</span>
-                      <span className="font-semibold text-emerald-400">{profile.verified ? '✓ Verified 18+' : 'Pending'}</span>
+                    <div className="space-y-3 text-xs">
+                      <div className="p-4 rounded-2xl bg-[#0B0B0D] border border-white/10 flex items-center justify-between">
+                        <span className="text-zinc-400">Reliability Score</span>
+                        <span className="font-mono font-bold text-[#D8B4FE] text-sm">{profile.reliabilityScore}/100</span>
+                      </div>
+                      <div className="p-4 rounded-2xl bg-[#0B0B0D] border border-white/10 flex items-center justify-between">
+                        <span className="text-zinc-400">Meetups Attended</span>
+                        <span className="font-mono font-bold text-white text-sm">{profile.meetupsAttended}</span>
+                      </div>
+                      <div className="p-4 rounded-2xl bg-[#0B0B0D] border border-white/10 flex items-center justify-between">
+                        <span className="text-zinc-400">Verification Status</span>
+                        <span className="font-semibold text-emerald-400">{profile.verified ? '✓ Verified 18+' : 'Pending'}</span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -5302,6 +6101,172 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
           </div>
         )}
       </div>
+
+      {/* MEMBER PROFILE SHOWCASE MODAL */}
+      {viewingShowcaseMember && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setViewingShowcaseMember(null)}
+        >
+          <div
+            className="w-full max-w-2xl bg-white rounded-3xl overflow-hidden shadow-2xl border border-zinc-200 my-8"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="relative h-64 bg-[#141418]">
+              {sanitizeAvatarUrl(viewingShowcaseMember.mainPhoto) ? (
+                <SafeImage
+                  key={sanitizeAvatarUrl(viewingShowcaseMember.mainPhoto)}
+                  src={sanitizeAvatarUrl(viewingShowcaseMember.mainPhoto)}
+                  alt={`${viewingShowcaseMember.firstName} main photo`}
+                  className="w-full h-full object-cover cursor-pointer"
+                />
+              ) : (
+                <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#1C1A24] to-[#0B0B0D] text-[#D8B4FE]">
+                  <span className="font-display text-5xl font-bold">
+                    {viewingShowcaseMember.firstName.slice(0, 1).toUpperCase()}
+                  </span>
+                </div>
+              )}
+              <div className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black/85 to-transparent" />
+              <button
+                type="button"
+                onClick={() => setViewingShowcaseMember(null)}
+                aria-label="Close member profile"
+                className="absolute top-4 right-4 p-2 rounded-full bg-black/60 hover:bg-black/80 text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              {sanitizeAvatarUrl(viewingShowcaseMember.mainPhoto) && (
+                <button
+                  type="button"
+                  onClick={() => setLightboxPhoto(sanitizeAvatarUrl(viewingShowcaseMember.mainPhoto))}
+                  className="absolute top-4 left-4 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-black/60 hover:bg-black/80 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <ZoomIn className="w-3.5 h-3.5" />
+                  <span>Full Photo</span>
+                </button>
+              )}
+              <div className="absolute bottom-4 left-6 right-6 text-white flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <h2 className="font-display text-2xl font-bold">
+                    {viewingShowcaseMember.firstName}
+                  </h2>
+                  <p className="text-xs text-zinc-200 flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>
+                      {viewingShowcaseMember.city} · Age {viewingShowcaseMember.ageBracket}
+                    </span>
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {viewingShowcaseMember.verified && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300 text-xs font-semibold">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Verified 18+
+                    </span>
+                  )}
+                  {viewingShowcaseMember.isCityHost && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#7C3AED] text-white text-xs font-semibold">
+                      ★ City Host
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="p-6 space-y-5">
+              {viewingShowcaseLoading ? (
+                <p className="text-xs text-zinc-500">Loading member photos and quote...</p>
+              ) : (
+                <>
+                  {viewingShowcaseMember.bioQuote ? (
+                    <div className="p-4 rounded-2xl bg-[#F6F6F9] border border-zinc-200">
+                      <p className="text-[11px] font-bold uppercase tracking-wider text-[#7C3AED] flex items-center gap-1.5 mb-1.5">
+                        <Quote className="w-3.5 h-3.5" />
+                        <span>Thought / Quote</span>
+                      </p>
+                      <p className="text-sm leading-relaxed text-[#111114]">
+                        “{viewingShowcaseMember.bioQuote}”
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-2xl bg-zinc-50 border border-zinc-200 text-xs text-zinc-500">
+                      This member hasn’t published gallery photos or a quote yet.
+                    </div>
+                  )}
+
+                  {viewingShowcaseMember.galleryPhotos.length > 0 && (
+                    <div>
+                      <p className="text-xs font-semibold text-zinc-500 mb-2">
+                        Gallery Photos (Click to enlarge)
+                      </p>
+                      <div className="grid grid-cols-3 gap-3">
+                        {viewingShowcaseMember.galleryPhotos
+                          .map((g) => sanitizeAvatarUrl(g))
+                          .filter(Boolean)
+                          .slice(0, 3)
+                          .map((photoSrc, idx) => (
+                            <button
+                              key={`modal-gal-${idx}`}
+                              type="button"
+                              onClick={() => setLightboxPhoto(photoSrc)}
+                              className="relative h-32 rounded-2xl overflow-hidden border border-zinc-200 cursor-pointer group"
+                            >
+                              <SafeImage
+                                key={photoSrc}
+                                src={photoSrc}
+                                alt={`${viewingShowcaseMember.firstName} gallery ${idx + 1}`}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {viewingShowcaseMember.interests.length > 0 && (
+                    <div>
+                      <p className="text-xs font-semibold text-zinc-500 mb-2">Interests</p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {viewingShowcaseMember.interests.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-3 py-1 rounded-lg bg-zinc-100 text-zinc-700 text-xs font-medium"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FULLSCREEN PHOTO LIGHTBOX */}
+      {lightboxPhoto && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/90 flex items-center justify-center p-4"
+          onClick={() => setLightboxPhoto('')}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxPhoto('')}
+            aria-label="Close photo"
+            className="absolute top-5 right-5 p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+          >
+            <X className="w-6 h-6" />
+          </button>
+          <img
+            src={lightboxPhoto}
+            alt="Full size member photo"
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-full max-h-[88vh] rounded-2xl object-contain shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 };

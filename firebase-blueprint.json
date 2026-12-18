@@ -12,7 +12,7 @@
         "gender": { "type": "string", "maxLength": 30 },
         "city": { "type": "string", "maxLength": 60 },
         "language": { "type": "string", "maxLength": 50 },
-        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "avatarUrl": { "type": "string", "maxLength": 65000 },
         "interests": { "type": "array" },
         "vibeTags": { "type": "array" },
         "selectedSlot": { "type": "string", "maxLength": 60 },
@@ -88,7 +88,7 @@
         "approxLat": { "type": "number" },
         "approxLng": { "type": "number" },
         "language": { "type": "string", "maxLength": 50 },
-        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "avatarUrl": { "type": "string", "maxLength": 65000 },
         "interests": { "type": "array" },
         "vibeTags": { "type": "array" },
         "selectedSlot": { "type": "string", "maxLength": 60 },
@@ -121,6 +121,40 @@
         "verified",
         "accountStatus",
         "activeGroupId",
+        "updatedAt"
+      ]
+    },
+    "MemberShowcase": {
+      "title": "MemberShowcase",
+      "description": "Public social showcase card holding main photo, up to 3 gallery photos, and a 2-3 line thought/quote with publish toggle.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "city": { "type": "string", "maxLength": 60 },
+        "ageBracket": { "type": "string", "maxLength": 20 },
+        "verified": { "type": "boolean" },
+        "isCityHost": { "type": "boolean" },
+        "interests": { "type": "array" },
+        "mainPhoto": { "type": "string", "maxLength": 65000 },
+        "galleryPhotos": { "type": "array" },
+        "bioQuote": { "type": "string", "maxLength": 280 },
+        "isPublished": { "type": "boolean" },
+        "accountStatus": { "type": "string", "enum": ["active", "restricted", "banned"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "firstName",
+        "city",
+        "ageBracket",
+        "verified",
+        "interests",
+        "mainPhoto",
+        "galleryPhotos",
+        "bioQuote",
+        "isPublished",
+        "accountStatus",
         "updatedAt"
       ]
     },
@@ -176,7 +210,7 @@
         "firstName": { "type": "string", "maxLength": 40 },
         "ageBracket": { "type": "string", "maxLength": 20 },
         "gender": { "type": "string", "maxLength": 30 },
-        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "avatarUrl": { "type": "string", "maxLength": 65000 },
         "sharedInterests": { "type": "array" },
         "vibeTags": { "type": "array" },
         "verified": { "type": "boolean" },
@@ -360,7 +394,7 @@
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "firstName": { "type": "string", "maxLength": 40 },
-        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "avatarUrl": { "type": "string", "maxLength": 65000 },
         "isCityHost": { "type": "boolean" },
         "role": { "type": "string", "enum": ["host", "member"] },
         "joinedAt": { "type": "string", "format": "date-time" }
@@ -550,6 +584,10 @@
     "/memberProfiles/{userId}": {
       "schema": { "$ref": "#/entities/MemberPublicProfile" },
       "description": "PII-free matching profiles for verified active members."
+    },
+    "/memberShowcases/{userId}": {
+      "schema": { "$ref": "#/entities/MemberShowcase" },
+      "description": "Published social profile showcase with main photo, 3 gallery photos, and 2-3 line quote."
     },
     "/groups/{groupId}": {
       "schema": { "$ref": "#/entities/SocialGroup" },

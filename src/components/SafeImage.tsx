@@ -1,4 +1,4 @@
-import React, {useState} from 'react';
+import React, {useEffect, useState} from 'react';
 import {Users} from 'lucide-react';
 
 interface SafeImageProps {
@@ -17,6 +17,10 @@ export const SafeImage: React.FC<SafeImageProps> = ({
   compact = false,
 }) => {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (failed) {
     if (compact) {

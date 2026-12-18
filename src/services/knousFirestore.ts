@@ -14,7 +14,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import {STARTER_CLUB_TEMPLATES, STARTER_PARTNER_PERKS} from '../data/knousData';
+import {IMAGES, STARTER_CLUB_TEMPLATES, STARTER_PARTNER_PERKS} from '../data/knousData';
 import {auth, db, handleFirestoreError, OperationType} from '../firebase';
 import {
   AccountAppeal,
@@ -24,6 +24,7 @@ import {
   GroupMember,
   MeetupCheckInState,
   MemberPublicProfile,
+  MemberShowcase,
   MutualConnection,
   NearbyVenueCandidate,
   PartnerVenue,
@@ -40,6 +41,67 @@ import {
 function cleanStr(val: string, max: number, fallback = ''): string {
   const s = (val || fallback).trim();
   return s.slice(0, max);
+}
+
+export function sanitizeImageOrDataUrl(raw: string, maxChars = 65000): string {
+  const val = (raw || '').trim();
+  if (!val || val.length > maxChars) return '';
+  if (val.startsWith('/src/assets/')) return val;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val)) {
+    return val;
+  }
+  if (/^https?:\/\//i.test(val)) {
+    return val.slice(0, Math.min(2000, maxChars));
+  }
+  return '';
+}
+
+export async function compressImageFileToDataUrl(
+  file: File,
+  maxDim = 640,
+  maxChars = 75000
+): Promise<string> {
+  if (!file.type || !file.type.startsWith('image/')) {
+    throw new Error('Please choose a valid image file (JPG, PNG, or WebP).');
+  }
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not read the selected image file.'));
+      el.src = objectUrl;
+    });
+
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    let width = Math.max(64, Math.round((img.width || maxDim) * scale));
+    let height = Math.max(64, Math.round((img.height || maxDim) * scale));
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Browser canvas is unavailable for image compression.');
+    }
+
+    const qualities = [0.82, 0.7, 0.58, 0.45, 0.34];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      canvas.width = width;
+      canvas.height = height;
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
+      for (const q of qualities) {
+        const dataUrl = canvas.toDataURL('image/jpeg', q);
+        if (dataUrl.length <= maxChars) {
+          return dataUrl;
+        }
+      }
+      width = Math.max(64, Math.round(width * 0.75));
+      height = Math.max(64, Math.round(height * 0.75));
+    }
+    throw new Error('Image is still too large after compression. Please pick a smaller photo.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 export function computeExactAge(dob: string): number {
@@ -101,13 +163,38 @@ export async function fetchUserAccount(
       // Ignore if public profile doesn't exist yet
     }
 
+    let galleryPhotos: string[] = [];
+    let bioQuote = '';
+    let quotePublished = false;
+    let showcaseMainPhoto = '';
+    try {
+      const showSnap = await getDoc(doc(db, 'memberShowcases', uid));
+      if (showSnap.exists()) {
+        const sData = showSnap.data();
+        galleryPhotos = Array.isArray(sData.galleryPhotos)
+          ? (sData.galleryPhotos as unknown[])
+              .map((p) => sanitizeImageOrDataUrl(String(p || ''), 90000))
+              .filter(Boolean)
+              .slice(0, 3)
+          : [];
+        bioQuote = String(sData.bioQuote || '').slice(0, 280);
+        quotePublished = Boolean(sData.isPublished);
+        showcaseMainPhoto = sanitizeImageOrDataUrl(String(sData.mainPhoto || ''), 65000);
+      }
+    } catch {
+      // Ignore if showcase hasn't been created yet
+    }
+
     const loaded: UserProfile = {
       name: String(data.firstName || 'Member'),
       dob: String(data.dob || '1997-06-14'),
       gender: String(data.gender || 'Prefer not to say'),
       city: String(data.city || 'Austin, Texas'),
       language: String(data.language || 'English'),
-      avatarUrl: String(data.avatarUrl || ''),
+      avatarUrl: sanitizeImageOrDataUrl(String(data.avatarUrl || showcaseMainPhoto || ''), 65000),
+      galleryPhotos,
+      bioQuote,
+      quotePublished,
       interests: Array.isArray(data.interests)
         ? data.interests.slice(0, 25)
         : ['Walking', 'Conversation', 'Reading'],
@@ -200,7 +287,7 @@ export async function saveUserAccount(
       gender: cleanStr(profile.gender, 30, 'Prefer not to say'),
       city: cleanStr(profile.city, 60, 'Austin, Texas'),
       language: cleanStr(profile.language, 50, 'English'),
-      avatarUrl: cleanStr(profile.avatarUrl, 300, ''),
+      avatarUrl: sanitizeImageOrDataUrl(profile.avatarUrl, 65000),
       interests: sanitizedInterests,
       vibeTags: sanitizedVibes,
       selectedSlot: cleanStr(profile.selectedSlot, 60, 'Sat 10:30 AM · Morning Coffee & Walk'),
@@ -277,6 +364,22 @@ export async function saveUserAccount(
     } else {
       await updateDoc(pubRef, publicPayload);
     }
+
+    const showRef = doc(db, 'memberShowcases', uid);
+    const showSnap = await getDoc(showRef);
+    if (showSnap.exists()) {
+      const existingShow = showSnap.data();
+      await updateDoc(showRef, {
+        firstName: commonUserFields.firstName,
+        city: commonUserFields.city,
+        ageBracket: computeAgeBracket(commonUserFields.dob),
+        verified: commonUserFields.verified,
+        interests: sanitizedInterests,
+        mainPhoto:
+          commonUserFields.avatarUrl || sanitizeImageOrDataUrl(String(existingShow.mainPhoto || ''), 65000),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, userPath);
   }
@@ -293,6 +396,7 @@ export async function deleteUserAccountData(uid: string): Promise<void> {
     connA.docs.forEach((d) => batch.delete(d.ref));
     connB.docs.forEach((d) => batch.delete(d.ref));
     notifs.docs.forEach((d) => batch.delete(d.ref));
+    batch.delete(doc(db, 'memberShowcases', uid));
     batch.delete(doc(db, 'memberProfiles', uid));
     batch.delete(doc(db, 'users', uid));
     await batch.commit();
@@ -431,7 +535,7 @@ export async function findOrCreateMatchedGroup(
           firstName: cleanStr(profile.name, 40, 'Member'),
           ageBracket: computeAgeBracket(profile.dob),
           gender: cleanStr(profile.gender, 30, 'Prefer not to say'),
-          avatarUrl: cleanStr(profile.avatarUrl, 300, ''),
+          avatarUrl: sanitizeImageOrDataUrl(profile.avatarUrl, 65000),
           sharedInterests: profile.interests.slice(0, 5),
           vibeTags: profile.vibeTags.slice(0, 5),
           verified: true,
@@ -562,7 +666,7 @@ export async function findOrCreateMatchedGroup(
       firstName: cleanStr(profile.name, 40, 'Member'),
       ageBracket: computeAgeBracket(profile.dob),
       gender: cleanStr(profile.gender, 30, 'Prefer not to say'),
-      avatarUrl: cleanStr(profile.avatarUrl, 300, ''),
+      avatarUrl: sanitizeImageOrDataUrl(profile.avatarUrl, 65000),
       sharedInterests: profile.interests.slice(0, 5),
       vibeTags: profile.vibeTags.slice(0, 5),
       verified: true,
@@ -579,7 +683,7 @@ export async function findOrCreateMatchedGroup(
         firstName: cleanStr(peer.firstName, 40, 'Member'),
         ageBracket: cleanStr(peer.ageBracket, 20, '25–34'),
         gender: cleanStr(peer.gender, 30, 'Prefer not to say'),
-        avatarUrl: cleanStr(peer.avatarUrl || '', 300, ''),
+        avatarUrl: sanitizeImageOrDataUrl(peer.avatarUrl || '', 65000),
         sharedInterests: (overlap.length > 0 ? overlap : peer.interests).slice(0, 5),
         vibeTags: (peer.vibeTags || []).slice(0, 5),
         verified: true,
@@ -1116,6 +1220,13 @@ export async function adminResolveAppeal(
           updatedAt: serverTimestamp(),
         });
       }
+      const showSnap = await getDoc(doc(db, 'memberShowcases', targetUid));
+      if (showSnap.exists()) {
+        await updateDoc(doc(db, 'memberShowcases', targetUid), {
+          accountStatus: 'active',
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `appeals/${appealId}`);
@@ -1158,10 +1269,196 @@ export async function adminUpdateReportStatus(
             updatedAt: serverTimestamp(),
           });
         }
+        const showSnap = await getDoc(doc(db, 'memberShowcases', reportedUid));
+        if (showSnap.exists()) {
+          await updateDoc(doc(db, 'memberShowcases', reportedUid), {
+            accountStatus: nextAccountStatus,
+            ...(nextAccountStatus !== 'active' ? {isPublished: false} : {}),
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `safetyReports/${reportId}`);
+  }
+}
+
+export async function fetchMemberShowcase(uid: string): Promise<MemberShowcase | null> {
+  if (!uid) return null;
+  try {
+    const snap = await getDoc(doc(db, 'memberShowcases', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const ts =
+      data.updatedAt instanceof Timestamp
+        ? data.updatedAt.toDate().toLocaleDateString('en-US', {
+            month: 'short',
+            day: 'numeric',
+          })
+        : 'Recent';
+    return {
+      uid: String(data.uid || snap.id),
+      firstName: String(data.firstName || 'Member'),
+      city: String(data.city || 'Austin, Texas'),
+      ageBracket: String(data.ageBracket || '25–34'),
+      verified: Boolean(data.verified),
+      isCityHost: Boolean(data.isCityHost),
+      interests: Array.isArray(data.interests) ? (data.interests as string[]).slice(0, 20) : [],
+      mainPhoto: sanitizeImageOrDataUrl(String(data.mainPhoto || ''), 65000),
+      galleryPhotos: Array.isArray(data.galleryPhotos)
+        ? (data.galleryPhotos as unknown[])
+            .map((p) => sanitizeImageOrDataUrl(String(p || ''), 90000))
+            .filter(Boolean)
+            .slice(0, 3)
+        : [],
+      bioQuote: String(data.bioQuote || '').slice(0, 280),
+      isPublished: Boolean(data.isPublished),
+      accountStatus:
+        data.accountStatus === 'restricted' || data.accountStatus === 'banned'
+          ? data.accountStatus
+          : 'active',
+      updatedAtLabel: ts,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchPublishedShowcases(): Promise<MemberShowcase[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'memberShowcases'), where('isPublished', '==', true), limit(50))
+    );
+    const items: (MemberShowcase & {updatedAtMs: number})[] = snap.docs
+      .map((d) => {
+        const data = d.data();
+        const updatedAtMs =
+          data.updatedAt instanceof Timestamp ? data.updatedAt.toMillis() : 0;
+        const ts =
+          data.updatedAt instanceof Timestamp
+            ? data.updatedAt.toDate().toLocaleDateString('en-US', {
+                month: 'short',
+                day: 'numeric',
+              })
+            : 'Recent';
+        return {
+          uid: String(data.uid || d.id),
+          firstName: String(data.firstName || 'Member'),
+          city: String(data.city || 'Austin, Texas'),
+          ageBracket: String(data.ageBracket || '25–34'),
+          verified: Boolean(data.verified),
+          isCityHost: Boolean(data.isCityHost),
+          interests: Array.isArray(data.interests)
+            ? (data.interests as string[]).slice(0, 20)
+            : [],
+          mainPhoto: sanitizeImageOrDataUrl(String(data.mainPhoto || ''), 65000),
+          galleryPhotos: Array.isArray(data.galleryPhotos)
+            ? (data.galleryPhotos as unknown[])
+                .map((p) => sanitizeImageOrDataUrl(String(p || ''), 90000))
+                .filter(Boolean)
+                .slice(0, 3)
+            : [],
+          bioQuote: String(data.bioQuote || '').slice(0, 280),
+          isPublished: Boolean(data.isPublished),
+          accountStatus:
+            data.accountStatus === 'restricted' || data.accountStatus === 'banned'
+              ? data.accountStatus
+              : ('active' as const),
+          updatedAtLabel: ts,
+          updatedAtMs,
+        };
+      })
+      .filter((s) => s.accountStatus === 'active' && s.isPublished);
+
+    items.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    return items.map(({updatedAtMs: _ignored, ...rest}) => rest);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'memberShowcases');
+  }
+}
+
+export async function saveMemberShowcase(
+  uid: string,
+  profile: UserProfile,
+  payload: {
+    mainPhoto: string;
+    galleryPhotos: string[];
+    bioQuote: string;
+    isPublished: boolean;
+  }
+): Promise<void> {
+  const cleanMain = sanitizeImageOrDataUrl(payload.mainPhoto, 65000);
+  const cleanGallery = payload.galleryPhotos
+    .map((p) => sanitizeImageOrDataUrl(p, 90000))
+    .filter(Boolean)
+    .slice(0, 3);
+  const cleanQuote = cleanStr(payload.bioQuote, 280, '');
+  const canPublish = payload.isPublished && (profile.accountStatus || 'active') === 'active';
+
+  try {
+    let pubVerified = Boolean(profile.verified);
+    let pubHost = Boolean(profile.isCityHost);
+    try {
+      const pubSnap = await getDoc(doc(db, 'memberProfiles', uid));
+      if (pubSnap.exists()) {
+        pubVerified = Boolean(pubSnap.data().verified);
+        pubHost = Boolean(pubSnap.data().isCityHost);
+      } else {
+        pubVerified = false;
+        pubHost = false;
+      }
+    } catch {
+      // Keep profile flags
+    }
+
+    const showRef = doc(db, 'memberShowcases', uid);
+    const existingShow = await getDoc(showRef);
+    const sanitizedInterests = profile.interests
+      .map((i) => cleanStr(i, 40))
+      .filter(Boolean)
+      .slice(0, 20);
+
+    const showcaseFields = {
+      firstName: cleanStr(profile.name, 40, 'Member'),
+      city: cleanStr(profile.city, 60, 'Austin, Texas'),
+      ageBracket: computeAgeBracket(profile.dob),
+      verified: pubVerified,
+      isCityHost: pubHost,
+      interests: sanitizedInterests,
+      mainPhoto: cleanMain,
+      galleryPhotos: cleanGallery,
+      bioQuote: cleanQuote,
+      isPublished: canPublish,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (!existingShow.exists()) {
+      await setDoc(showRef, {
+        uid,
+        ...showcaseFields,
+        accountStatus: 'active',
+      });
+    } else {
+      await updateDoc(showRef, showcaseFields);
+    }
+
+    const usrSnap = await getDoc(doc(db, 'users', uid));
+    if (usrSnap.exists() && cleanMain !== String(usrSnap.data().avatarUrl || '')) {
+      await updateDoc(doc(db, 'users', uid), {
+        avatarUrl: cleanMain,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const pubSnap = await getDoc(doc(db, 'memberProfiles', uid));
+    if (pubSnap.exists() && cleanMain !== String(pubSnap.data().avatarUrl || '')) {
+      await updateDoc(doc(db, 'memberProfiles', uid), {
+        avatarUrl: cleanMain,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `memberShowcases/${uid}`);
   }
 }
 
@@ -1178,7 +1475,7 @@ export async function adminSeedCommunityProfiles(): Promise<number> {
       approxLat: 30.27,
       approxLng: -97.74,
       language: 'English',
-      avatarUrl: '',
+      avatarUrl: IMAGES.cafeTalk,
       interests: ['Walking', 'Conversation', 'Reading', 'Arts & Crafts'],
       vibeTags: ['Calm & Deep', 'Balanced Contributor', 'Morning Coffee & Walks', 'Warm & Thoughtful'],
       selectedSlot: 'Sat 10:30 AM · Morning Coffee & Walk',
@@ -1187,6 +1484,9 @@ export async function adminSeedCommunityProfiles(): Promise<number> {
       accountStatus: 'active',
       activeGroupId: '',
       isSeeded: true,
+      galleryPhotos: [IMAGES.parkWalk, IMAGES.bookClub, IMAGES.creativeTable],
+      bioQuote:
+        'Good mornings start with filter coffee, an unhurried walk by the lake, and honest conversations without checking our phones.',
     },
     {
       uid: 'seed_rohan_austin',
@@ -1199,7 +1499,7 @@ export async function adminSeedCommunityProfiles(): Promise<number> {
       approxLat: 30.25,
       approxLng: -97.75,
       language: 'English / Hindi',
-      avatarUrl: '',
+      avatarUrl: IMAGES.creativeTable,
       interests: ['Films', 'Conversation', 'Walking', 'Technology'],
       vibeTags: ['Lively & Spontaneous', 'Storyteller', 'Afternoon Games & Culture', 'Playful & Witty'],
       selectedSlot: 'Sat 10:30 AM · Morning Coffee & Walk',
@@ -1208,6 +1508,9 @@ export async function adminSeedCommunityProfiles(): Promise<number> {
       accountStatus: 'active',
       activeGroupId: '',
       isSeeded: true,
+      galleryPhotos: [IMAGES.cafeTalk, IMAGES.groupLakeside, IMAGES.bookClub],
+      bioQuote:
+        'Always down for indie cinema debates, weekend board games, and finding the best chai spot in town with curious people.',
     },
     {
       uid: 'seed_elena_austin',
@@ -1220,7 +1523,7 @@ export async function adminSeedCommunityProfiles(): Promise<number> {
       approxLat: 30.26,
       approxLng: -97.72,
       language: 'English',
-      avatarUrl: '',
+      avatarUrl: IMAGES.bookClub,
       interests: ['Reading', 'Arts & Crafts', 'Conversation', 'Music'],
       vibeTags: ['Calm & Deep', 'Thoughtful Listener', 'Morning Coffee & Walks', 'Warm & Thoughtful'],
       selectedSlot: 'Sat 10:30 AM · Morning Coffee & Walk',
@@ -1229,6 +1532,9 @@ export async function adminSeedCommunityProfiles(): Promise<number> {
       accountStatus: 'active',
       activeGroupId: '',
       isSeeded: true,
+      galleryPhotos: [IMAGES.creativeTable, IMAGES.cafeTalk, IMAGES.parkWalk],
+      bioQuote:
+        'Collecting quiet Sunday bookshop recommendations, watercolor sketchbooks, and thoughtful new friendships in East Austin.',
     },
     {
       uid: 'seed_devon_austin',
@@ -1241,7 +1547,7 @@ export async function adminSeedCommunityProfiles(): Promise<number> {
       approxLat: 30.27,
       approxLng: -97.77,
       language: 'English',
-      avatarUrl: '',
+      avatarUrl: IMAGES.groupLakeside,
       interests: ['Walking', 'Music', 'Board Games', 'Nature'],
       vibeTags: ['Lively & Spontaneous', 'Balanced Contributor', 'Morning Coffee & Walks', 'Playful & Witty'],
       selectedSlot: 'Sun 3:00 PM · Afternoon Games & Books',
@@ -1250,24 +1556,50 @@ export async function adminSeedCommunityProfiles(): Promise<number> {
       accountStatus: 'active',
       activeGroupId: '',
       isSeeded: true,
+      galleryPhotos: [IMAGES.parkWalk, IMAGES.creativeTable, IMAGES.cafeTalk],
+      bioQuote:
+        'Real friendships are built at real tables. Bring your favorite vinyl pick or strategy game and let us meet outdoors.',
     },
   ];
 
   try {
     const batch = writeBatch(db);
     let count = 0;
+    let totalWrites = 0;
     for (const peer of starterPeers) {
+      const {galleryPhotos, bioQuote, ...publicPeer} = peer;
       const ref = doc(db, 'memberProfiles', peer.uid);
       const snap = await getDoc(ref);
       if (!snap.exists()) {
         batch.set(ref, {
-          ...peer,
+          ...publicPeer,
           updatedAt: serverTimestamp(),
         });
         count += 1;
+        totalWrites += 1;
+      }
+      const showRef = doc(db, 'memberShowcases', peer.uid);
+      const showSnap = await getDoc(showRef);
+      if (!showSnap.exists()) {
+        batch.set(showRef, {
+          uid: peer.uid,
+          firstName: peer.firstName,
+          city: peer.city,
+          ageBracket: peer.ageBracket,
+          verified: true,
+          isCityHost: false,
+          interests: peer.interests,
+          mainPhoto: peer.avatarUrl,
+          galleryPhotos,
+          bioQuote,
+          isPublished: true,
+          accountStatus: 'active',
+          updatedAt: serverTimestamp(),
+        });
+        totalWrites += 1;
       }
     }
-    if (count > 0) {
+    if (totalWrites > 0) {
       await batch.commit();
     }
     return count;
@@ -1607,7 +1939,7 @@ export async function createTopicClub(
     batch.set(doc(db, 'clubs', clubId, 'members', uid), {
       uid,
       firstName: cleanStr(hostName, 40, 'Host'),
-      avatarUrl: cleanStr(avatarUrl, 300, ''),
+      avatarUrl: sanitizeImageOrDataUrl(avatarUrl, 65000),
       isCityHost,
       role: 'host',
       joinedAt: serverTimestamp(),
@@ -1641,7 +1973,7 @@ export async function joinTopicClub(
     batch.set(doc(db, 'clubs', clubId, 'members', uid), {
       uid,
       firstName: cleanStr(firstName, 40, 'Member'),
-      avatarUrl: cleanStr(avatarUrl, 300, ''),
+      avatarUrl: sanitizeImageOrDataUrl(avatarUrl, 65000),
       isCityHost,
       role: 'member',
       joinedAt: serverTimestamp(),
@@ -1782,6 +2114,13 @@ export async function adminSetMemberCityHost(
     const usrSnap = await getDoc(doc(db, 'users', targetUid));
     if (usrSnap.exists()) {
       await updateDoc(doc(db, 'users', targetUid), {
+        isCityHost,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const showSnap = await getDoc(doc(db, 'memberShowcases', targetUid));
+    if (showSnap.exists()) {
+      await updateDoc(doc(db, 'memberShowcases', targetUid), {
         isCityHost,
         updatedAt: serverTimestamp(),
       });
@@ -2695,6 +3034,14 @@ export async function adminUpdateUserAccountStatus(
         updatedAt: serverTimestamp(),
       });
     }
+    const showSnap = await getDoc(doc(db, 'memberShowcases', uid));
+    if (showSnap.exists()) {
+      await updateDoc(doc(db, 'memberShowcases', uid), {
+        accountStatus: status,
+        ...(status !== 'active' ? {isPublished: false} : {}),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
   }
@@ -2712,6 +3059,13 @@ export async function adminSetUserVerified(uid: string, verified: boolean): Prom
     const pubSnap = await getDoc(doc(db, 'memberProfiles', uid));
     if (pubSnap.exists()) {
       await updateDoc(doc(db, 'memberProfiles', uid), {
+        verified,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const showSnap = await getDoc(doc(db, 'memberShowcases', uid));
+    if (showSnap.exists()) {
+      await updateDoc(doc(db, 'memberShowcases', uid), {
         verified,
         updatedAt: serverTimestamp(),
       });
@@ -2750,6 +3104,7 @@ export async function adminDeleteUserAccount(uid: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'users', uid));
     await deleteDoc(doc(db, 'memberProfiles', uid));
+    await deleteDoc(doc(db, 'memberShowcases', uid));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
   }
