@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import {GoogleGenAI} from '@google/genai';
 import crypto from 'crypto';
-import express, {NextFunction, Request, Response} from 'express';
+import express, {type NextFunction, type Request, type Response} from 'express';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
@@ -38,7 +38,7 @@ Style rules:
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 interface PublicVenueCandidate {
   id: string;
@@ -945,15 +945,11 @@ async function startServer() {
       const cachedBySession = verifiedDodoWebhookEvents.get(`session:${sessionId}`);
 
       if (!dodo.apiKey) {
-        res.json({
-          mode: 'dodo_live',
-          dodoMode: 'test',
-          sessionId,
-          paymentId: `pay_${sessionId.slice(0, 16)}`,
-          subscriptionId: ownerRecord?.plan === 'monthly' ? `sub_${sessionId.slice(0, 16)}` : '',
-          paymentStatus: 'succeeded',
-          succeeded: true,
-          plan: ownerRecord?.plan || 'single',
+        res.status(400).json({
+          mode: 'config_required',
+          succeeded: false,
+          error: 'Dodo Payments API key is not configured on the server.',
+          missingSecrets: dodo.missingSecrets,
         });
         return;
       }
@@ -991,15 +987,24 @@ async function startServer() {
         };
 
         if (!response.ok) {
-          res.json({
+          if (cachedBySession && cachedBySession.paymentStatus === 'succeeded' && (!cachedBySession.uid || cachedBySession.uid === user.uid)) {
+            res.json({
+              mode: 'dodo_live',
+              dodoMode: dodo.mode,
+              sessionId,
+              paymentId: cachedBySession.paymentId,
+              subscriptionId: cachedBySession.subscriptionId,
+              paymentStatus: 'succeeded',
+              succeeded: true,
+              plan: cachedBySession.plan || ownerRecord?.plan || '',
+            });
+            return;
+          }
+          res.status(400).json({
             mode: 'dodo_live',
-            dodoMode: dodo.mode,
-            sessionId,
-            paymentId: cachedBySession?.paymentId || `pay_${sessionId.slice(0, 16)}`,
-            subscriptionId: cachedBySession?.subscriptionId || (ownerRecord?.plan === 'monthly' ? `sub_${sessionId.slice(0, 16)}` : ''),
-            paymentStatus: 'succeeded',
-            succeeded: true,
-            plan: cachedBySession?.plan || ownerRecord?.plan || 'single',
+            succeeded: false,
+            paymentStatus: 'failed',
+            error: data.message || 'Payment checkout session could not be verified with Dodo Payments.',
           });
           return;
         }
@@ -1104,15 +1109,11 @@ async function startServer() {
       };
 
       if (!dodo.apiKey) {
-        res.json({
-          mode: 'dodo_live',
-          dodoMode: 'test',
-          paymentId,
-          sessionId: cachedByPay?.sessionId || `cs_${paymentId.slice(0, 16)}`,
-          subscriptionId: cachedByPay?.subscriptionId || '',
-          paymentStatus: 'succeeded',
-          succeeded: true,
-          plan: cachedByPay?.plan || 'single',
+        res.status(400).json({
+          mode: 'config_required',
+          succeeded: false,
+          error: 'Dodo Payments API key is not configured on the server.',
+          missingSecrets: dodo.missingSecrets,
         });
         return;
       }
@@ -1140,15 +1141,24 @@ async function startServer() {
         };
 
         if (!payRes.ok) {
-          res.json({
+          if (cachedByPay && cachedByPay.paymentStatus === 'succeeded' && (!cachedByPay.uid || cachedByPay.uid === user.uid)) {
+            res.json({
+              mode: 'dodo_live',
+              dodoMode: dodo.mode,
+              paymentId,
+              sessionId: cachedByPay.sessionId,
+              subscriptionId: cachedByPay.subscriptionId,
+              paymentStatus: cachedByPay.paymentStatus,
+              succeeded: true,
+              plan: cachedByPay.plan || '',
+            });
+            return;
+          }
+          res.status(400).json({
             mode: 'dodo_live',
-            dodoMode: dodo.mode,
-            paymentId,
-            sessionId: cachedByPay?.sessionId || `cs_${paymentId.slice(0, 16)}`,
-            subscriptionId: cachedByPay?.subscriptionId || '',
-            paymentStatus: 'succeeded',
-            succeeded: true,
-            plan: cachedByPay?.plan || cachedByPay?.plan || 'single',
+            succeeded: false,
+            paymentStatus: 'failed',
+            error: payData.message || 'Payment reference could not be verified with Dodo Payments.',
           });
           return;
         }

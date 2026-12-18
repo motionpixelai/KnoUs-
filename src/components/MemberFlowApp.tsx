@@ -936,6 +936,321 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
     setOnboardingStep('welcome');
   };
 
+  const handleVerifyDodoCheckout = async (opts?: {
+    sessionId?: string;
+    paymentId?: string;
+    planHint?: string;
+    silent?: boolean;
+  }) => {
+    if (!firebaseUser || dodoAutoVerifyLockRef.current) return;
+    const pid = (opts?.paymentId || dodoPaymentId || '').trim();
+    const sid = (opts?.sessionId || dodoSessionId || profile.dodoLastSessionId || '').trim();
+    if (!pid && !sid) {
+      if (!opts?.silent) {
+        setDodoNotice('Start a Dodo Checkout session first.');
+      }
+      return;
+    }
+
+    dodoAutoVerifyLockRef.current = true;
+    setDodoBusy(true);
+    if (!opts?.silent) {
+      setDodoNotice('Checking Dodo payment status...');
+    }
+    try {
+      let res:
+        | {
+            mode: 'dodo_live' | 'config_required';
+            dodoMode?: 'test' | 'live';
+            sessionId?: string;
+            paymentId?: string;
+            subscriptionId?: string;
+            paymentStatus?: string;
+            succeeded?: boolean;
+            plan?: string;
+            missingSecrets?: string[];
+          }
+        | undefined;
+
+      if (pid) {
+        try {
+          res = await checkDodoPaymentStatus(pid);
+        } catch (payErr) {
+          if (sid) {
+            res = await checkDodoCheckoutStatus(sid);
+          } else {
+            throw payErr;
+          }
+        }
+      } else if (sid) {
+        res = await checkDodoCheckoutStatus(sid);
+      }
+
+      if (!res) return;
+
+      if (res.mode === 'config_required') {
+        if (!opts?.silent) {
+          setDodoNotice(
+            `Add ${res.missingSecrets?.join(', ')} in AI Studio Settings → Secrets to verify payments.`
+          );
+        }
+        return;
+      }
+      if (!res.succeeded) {
+        if (!opts?.silent) {
+          setDodoNotice(
+            `Current Dodo payment status: ${res.paymentStatus || 'pending'}. Complete payment in checkout, then click Confirm Payment Status again.`
+          );
+        }
+        return;
+      }
+
+      const plan = (res.plan ||
+        opts?.planHint ||
+        dodoCheckoutPlan ||
+        'single') as 'verification' | 'single' | 'monthly';
+      const payRef = res.paymentId || pid || sid || res.sessionId || `dodo_${Date.now()}`;
+      const safeRcptId = `dodo_${payRef.replace(/[^a-zA-Z0-9_-]/g, '')}`.slice(0, 128);
+      const todayLabel = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+      const alreadyRecorded =
+        dodoVerifiedRefsRef.current.has(safeRcptId) ||
+        receipts.some((r) => r.id === safeRcptId || (payRef && r.note.includes(payRef)));
+      dodoVerifiedRefsRef.current.add(safeRcptId);
+
+      if (plan === 'verification') {
+        const updated: UserProfile = {
+          ...profile,
+          verificationPaid: true,
+          dodoLastSessionId: '',
+          lastPaymentId: payRef,
+          lastPaymentPlan: 'verification',
+        };
+        setProfile(updated);
+        await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', updated, activeGroupId);
+        if (!alreadyRecorded) {
+          const rcpt: PaymentReceipt = {
+            id: safeRcptId,
+            date: todayLabel,
+            label: 'Identity & Safety Verification Fee',
+            amount: '$2.99',
+            status: 'Paid',
+            note: `Dodo Payments · Ref ${payRef}`,
+          };
+          await createBillingReceipt(firebaseUser.uid, {
+            id: safeRcptId,
+            dateLabel: todayLabel,
+            label: rcpt.label,
+            amount: rcpt.amount,
+            status: rcpt.status,
+            note: rcpt.note,
+          });
+          setReceipts((prev) => [rcpt, ...prev.filter((r) => r.id !== safeRcptId)]);
+          await createUserNotification(
+            firebaseUser.uid,
+            'Verification Fee Paid ($2.99)',
+            `Your $2.99 Identity & Safety Verification payment (${payRef}) is confirmed via Dodo Payments.`,
+            'verification'
+          );
+          sendTransactionalEmail('payment_confirmed', {
+            firstName: updated.name,
+            planLabel: 'Identity & Safety Verification Fee',
+            amount: '$2.99',
+            paymentId: payRef,
+          }).catch(() => {});
+        }
+        setTimeout(() => {
+          setOnboardingStep('verification');
+        }, 0);
+        setDodoNotice('✓ $2.99 Verification payment confirmed via Dodo Payments!');
+      } else if (plan === 'monthly') {
+        const subId = res.subscriptionId || profile.dodoSubscriptionId || '';
+        const updated: UserProfile = {
+          ...profile,
+          membershipPlan: 'monthly',
+          membershipCancelled: false,
+          dodoSubscriptionId: subId,
+          dodoLastSessionId: '',
+          lastPaymentId: payRef,
+          lastPaymentPlan: 'monthly',
+          monthlyMeetupLimit: 3,
+          monthlyMeetupsUsed: 0,
+        };
+        setProfile(updated);
+        await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', updated, activeGroupId);
+        if (!alreadyRecorded) {
+          const rcpt: PaymentReceipt = {
+            id: safeRcptId,
+            date: todayLabel,
+            label: 'Monthly Social Membership Plan',
+            amount: '$14.99',
+            status: 'Active',
+            note: `Dodo Subscription ${subId || payRef} · Next renewal ${updated.nextBillingDate}`,
+          };
+          await createBillingReceipt(firebaseUser.uid, {
+            id: safeRcptId,
+            dateLabel: todayLabel,
+            label: rcpt.label,
+            amount: rcpt.amount,
+            status: rcpt.status,
+            note: rcpt.note,
+          });
+          setReceipts((prev) => [rcpt, ...prev.filter((r) => r.id !== safeRcptId)]);
+          await createUserNotification(
+            firebaseUser.uid,
+            'Monthly Social Membership Active',
+            `Your $14.99/month subscription (${subId || payRef}) is active via Dodo Payments.`,
+            'group'
+          );
+          sendTransactionalEmail('payment_confirmed', {
+            firstName: updated.name,
+            planLabel: 'Monthly Social Membership',
+            amount: '$14.99/mo',
+            paymentId: subId || payRef,
+          }).catch(() => {});
+        }
+        setTimeout(() => {
+          setActiveTab('membership');
+        }, 0);
+        setDodoNotice('✓ Monthly Social Membership ($14.99/mo) activated via Dodo Payments!');
+      } else {
+        const updated: UserProfile = {
+          ...profile,
+          membershipPlan: 'single',
+          membershipCancelled: false,
+          dodoLastSessionId: '',
+          singlePassCredits: (profile.singlePassCredits || 0) + 1,
+          singlePassRefundable: true,
+          lastPaymentId: payRef,
+          lastPaymentPlan: 'single',
+        };
+        setProfile(updated);
+        await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', updated, activeGroupId);
+        if (!alreadyRecorded) {
+          const rcpt: PaymentReceipt = {
+            id: safeRcptId,
+            date: todayLabel,
+            label: 'Single Verified Meetup Pass',
+            amount: '$3.99',
+            status: 'Paid',
+            note: `Dodo Payments · Ref ${payRef}`,
+          };
+          await createBillingReceipt(firebaseUser.uid, {
+            id: safeRcptId,
+            dateLabel: todayLabel,
+            label: rcpt.label,
+            amount: rcpt.amount,
+            status: rcpt.status,
+            note: rcpt.note,
+          });
+          setReceipts((prev) => [rcpt, ...prev.filter((r) => r.id !== safeRcptId)]);
+          await createUserNotification(
+            firebaseUser.uid,
+            'Single Meetup Pass Confirmed ($3.99)',
+            `Your $3.99 Single Meetup Pass (${payRef}) is confirmed via Dodo Payments.`,
+            'group'
+          );
+          sendTransactionalEmail('payment_confirmed', {
+            firstName: updated.name,
+            planLabel: 'Single Verified Meetup Pass',
+            amount: '$3.99',
+            paymentId: payRef,
+          }).catch(() => {});
+        }
+        setTimeout(() => {
+          setActiveTab('membership');
+        }, 0);
+        setDodoNotice('✓ Single Verified Meetup Pass ($3.99) confirmed via Dodo Payments!');
+      }
+
+      setDodoCheckoutUrl('');
+      setDodoSessionId('');
+      setDodoPaymentId('');
+      setDodoCheckoutPlan('');
+      try {
+        localStorage.removeItem('knous_pending_dodo_return');
+        localStorage.removeItem('knous_pending_dodo_checkout');
+        if (window.location.search.includes('dodo_checkout') || window.location.search.includes('payment_id')) {
+          window.history.replaceState({}, '', window.location.pathname);
+        }
+      } catch {
+        // Ignore cleanup errors
+      }
+    } catch (err) {
+      if (!opts?.silent) {
+        setDodoNotice(err instanceof Error ? err.message : 'Could not verify Dodo checkout status.');
+      }
+    } finally {
+      setDodoBusy(false);
+      dodoAutoVerifyLockRef.current = false;
+    }
+  };
+
+  // Auto-verify Dodo payment when returning from redirect OR resuming an authenticated session
+  useEffect(() => {
+    if (!authReady || !firebaseUser?.uid) return;
+
+    const runAutoSync = () => {
+      if (dodoAutoVerifyLockRef.current) return;
+      const params = new URLSearchParams(window.location.search);
+      const urlReturn =
+        params.get('dodo_checkout') === '1' ||
+        Boolean(params.get('payment_id')) ||
+        Boolean(params.get('checkout_session_id'));
+
+      let storedReturn: {plan?: string; sessionId?: string; paymentId?: string; capturedAt?: number} | null = null;
+      let storedCheckout: {plan?: string; sessionId?: string; savedAt?: number} | null = null;
+      try {
+        const rawRet = localStorage.getItem('knous_pending_dodo_return');
+        if (rawRet) storedReturn = JSON.parse(rawRet);
+        const rawChk = localStorage.getItem('knous_pending_dodo_checkout');
+        if (rawChk) storedCheckout = JSON.parse(rawChk);
+      } catch {
+        // Ignore parse errors
+      }
+
+      const pid = (params.get('payment_id') || storedReturn?.paymentId || '').trim();
+      const sid = (
+        params.get('session_id') ||
+        params.get('checkout_session_id') ||
+        storedReturn?.sessionId ||
+        storedCheckout?.sessionId ||
+        profile.dodoLastSessionId ||
+        ''
+      ).trim();
+      const planHint = (
+        params.get('plan') ||
+        storedReturn?.plan ||
+        storedCheckout?.plan ||
+        ''
+      ).trim();
+
+      if (pid || (sid && (urlReturn || storedReturn || storedCheckout || profile.dodoLastSessionId))) {
+        // Clear pending immediately to prevent re-triggering loop
+        try {
+          localStorage.removeItem('knous_pending_dodo_return');
+          localStorage.removeItem('knous_pending_dodo_checkout');
+        } catch {}
+
+        handleVerifyDodoCheckout({
+          paymentId: pid || undefined,
+          sessionId: sid || undefined,
+          planHint: planHint || undefined,
+          silent: !(urlReturn || storedReturn),
+        });
+      }
+    };
+
+    runAutoSync();
+
+    const onWindowFocus = () => runAutoSync();
+    window.addEventListener('focus', onWindowFocus);
+    return () => window.removeEventListener('focus', onWindowFocus);
+  }, [authReady, firebaseUser?.uid]);
+
   // Auth loading state
   if (!authReady) {
     return (
@@ -1265,311 +1580,6 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
       setDodoBusy(false);
     }
   };
-
-  const handleVerifyDodoCheckout = async (opts?: {
-    sessionId?: string;
-    paymentId?: string;
-    planHint?: string;
-    silent?: boolean;
-  }) => {
-    if (!firebaseUser || dodoAutoVerifyLockRef.current) return;
-    const pid = (opts?.paymentId || dodoPaymentId || '').trim();
-    const sid = (opts?.sessionId || dodoSessionId || profile.dodoLastSessionId || '').trim();
-    if (!pid && !sid) {
-      if (!opts?.silent) {
-        setDodoNotice('Start a Dodo Checkout session first.');
-      }
-      return;
-    }
-
-    dodoAutoVerifyLockRef.current = true;
-    setDodoBusy(true);
-    if (!opts?.silent) {
-      setDodoNotice('Checking Dodo payment status...');
-    }
-    try {
-      let res:
-        | {
-            mode: 'dodo_live' | 'config_required';
-            dodoMode?: 'test' | 'live';
-            sessionId?: string;
-            paymentId?: string;
-            subscriptionId?: string;
-            paymentStatus?: string;
-            succeeded?: boolean;
-            plan?: string;
-            missingSecrets?: string[];
-          }
-        | undefined;
-
-      if (pid) {
-        try {
-          res = await checkDodoPaymentStatus(pid);
-        } catch (payErr) {
-          if (sid) {
-            res = await checkDodoCheckoutStatus(sid);
-          } else {
-            throw payErr;
-          }
-        }
-      } else if (sid) {
-        res = await checkDodoCheckoutStatus(sid);
-      }
-
-      if (!res) return;
-
-      if (res.mode === 'config_required') {
-        if (!opts?.silent) {
-          setDodoNotice(
-            `Add ${res.missingSecrets?.join(', ')} in AI Studio Settings → Secrets to verify payments.`
-          );
-        }
-        return;
-      }
-      if (!res.succeeded) {
-        if (!opts?.silent) {
-          setDodoNotice(
-            `Current Dodo payment status: ${res.paymentStatus || 'pending'}. Complete payment in checkout, then click Confirm Payment Status again.`
-          );
-        }
-        return;
-      }
-
-      const plan = (res.plan ||
-        opts?.planHint ||
-        dodoCheckoutPlan ||
-        'single') as 'verification' | 'single' | 'monthly';
-      const payRef = res.paymentId || pid || sid || res.sessionId || `dodo_${Date.now()}`;
-      const safeRcptId = `dodo_${payRef.replace(/[^a-zA-Z0-9_-]/g, '')}`.slice(0, 128);
-      const todayLabel = new Date().toLocaleDateString('en-US', {
-        month: 'short',
-        day: 'numeric',
-        year: 'numeric',
-      });
-      const alreadyRecorded =
-        dodoVerifiedRefsRef.current.has(safeRcptId) ||
-        receipts.some((r) => r.id === safeRcptId || (payRef && r.note.includes(payRef)));
-      dodoVerifiedRefsRef.current.add(safeRcptId);
-
-      if (plan === 'verification') {
-        const updated: UserProfile = {
-          ...profile,
-          verificationPaid: true,
-          dodoLastSessionId: '',
-        };
-        setProfile(updated);
-        await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', updated, activeGroupId);
-        if (!alreadyRecorded) {
-          const rcpt: PaymentReceipt = {
-            id: safeRcptId,
-            date: todayLabel,
-            label: 'Identity & Safety Verification Fee',
-            amount: '$2.99',
-            status: 'Paid',
-            note: `Dodo Payments · Ref ${payRef}`,
-          };
-          await createBillingReceipt(firebaseUser.uid, {
-            id: safeRcptId,
-            dateLabel: todayLabel,
-            label: rcpt.label,
-            amount: rcpt.amount,
-            status: rcpt.status,
-            note: rcpt.note,
-          });
-          setReceipts((prev) => [rcpt, ...prev.filter((r) => r.id !== safeRcptId)]);
-          await createUserNotification(
-            firebaseUser.uid,
-            'Verification Fee Paid ($2.99)',
-            `Your $2.99 Identity & Safety Verification payment (${payRef}) is confirmed via Dodo Payments.`,
-            'verification'
-          );
-          sendTransactionalEmail('payment_confirmed', {
-            firstName: updated.name,
-            planLabel: 'Identity & Safety Verification Fee',
-            amount: '$2.99',
-            paymentId: payRef,
-          }).catch(() => {});
-        }
-        setTimeout(() => {
-          setOnboardingStep('verification');
-        }, 0);
-        setDodoNotice('✓ $2.99 Verification payment confirmed via Dodo Payments!');
-      } else if (plan === 'monthly') {
-        const subId = res.subscriptionId || profile.dodoSubscriptionId || '';
-        const updated: UserProfile = {
-          ...profile,
-          membershipPlan: 'monthly',
-          membershipCancelled: false,
-          dodoSubscriptionId: subId,
-          dodoLastSessionId: '',
-        };
-        setProfile(updated);
-        await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', updated, activeGroupId);
-        if (!alreadyRecorded) {
-          const rcpt: PaymentReceipt = {
-            id: safeRcptId,
-            date: todayLabel,
-            label: 'Monthly Social Membership Plan',
-            amount: '$14.99',
-            status: 'Active',
-            note: `Dodo Subscription ${subId || payRef} · Next renewal ${updated.nextBillingDate}`,
-          };
-          await createBillingReceipt(firebaseUser.uid, {
-            id: safeRcptId,
-            dateLabel: todayLabel,
-            label: rcpt.label,
-            amount: rcpt.amount,
-            status: rcpt.status,
-            note: rcpt.note,
-          });
-          setReceipts((prev) => [rcpt, ...prev.filter((r) => r.id !== safeRcptId)]);
-          await createUserNotification(
-            firebaseUser.uid,
-            'Monthly Social Membership Active',
-            `Your $14.99/month subscription (${subId || payRef}) is active via Dodo Payments.`,
-            'group'
-          );
-          sendTransactionalEmail('payment_confirmed', {
-            firstName: updated.name,
-            planLabel: 'Monthly Social Membership',
-            amount: '$14.99/mo',
-            paymentId: subId || payRef,
-          }).catch(() => {});
-        }
-        setTimeout(() => {
-          setActiveTab('membership');
-        }, 0);
-        setDodoNotice('✓ Monthly Social Membership ($14.99/mo) activated via Dodo Payments!');
-      } else {
-        const updated: UserProfile = {
-          ...profile,
-          membershipPlan: 'single',
-          membershipCancelled: false,
-          dodoLastSessionId: '',
-        };
-        setProfile(updated);
-        await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', updated, activeGroupId);
-        if (!alreadyRecorded) {
-          const rcpt: PaymentReceipt = {
-            id: safeRcptId,
-            date: todayLabel,
-            label: 'Single Verified Meetup Pass',
-            amount: '$3.99',
-            status: 'Paid',
-            note: `Dodo Payments · Ref ${payRef}`,
-          };
-          await createBillingReceipt(firebaseUser.uid, {
-            id: safeRcptId,
-            dateLabel: todayLabel,
-            label: rcpt.label,
-            amount: rcpt.amount,
-            status: rcpt.status,
-            note: rcpt.note,
-          });
-          setReceipts((prev) => [rcpt, ...prev.filter((r) => r.id !== safeRcptId)]);
-          await createUserNotification(
-            firebaseUser.uid,
-            'Single Meetup Pass Confirmed ($3.99)',
-            `Your $3.99 Single Meetup Pass (${payRef}) is confirmed via Dodo Payments.`,
-            'group'
-          );
-          sendTransactionalEmail('payment_confirmed', {
-            firstName: updated.name,
-            planLabel: 'Single Verified Meetup Pass',
-            amount: '$3.99',
-            paymentId: payRef,
-          }).catch(() => {});
-        }
-        setTimeout(() => {
-          setActiveTab('membership');
-        }, 0);
-        setDodoNotice('✓ Single Verified Meetup Pass ($3.99) confirmed via Dodo Payments!');
-      }
-
-      setDodoCheckoutUrl('');
-      setDodoSessionId('');
-      setDodoPaymentId('');
-      setDodoCheckoutPlan('');
-      try {
-        localStorage.removeItem('knous_pending_dodo_return');
-        localStorage.removeItem('knous_pending_dodo_checkout');
-        if (window.location.search.includes('dodo_checkout') || window.location.search.includes('payment_id')) {
-          window.history.replaceState({}, '', window.location.pathname);
-        }
-      } catch {
-        // Ignore cleanup errors
-      }
-    } catch (err) {
-      if (!opts?.silent) {
-        setDodoNotice(err instanceof Error ? err.message : 'Could not verify Dodo checkout status.');
-      }
-    } finally {
-      setDodoBusy(false);
-      dodoAutoVerifyLockRef.current = false;
-    }
-  };
-
-  // Auto-verify Dodo payment when returning from redirect OR resuming an authenticated session
-  useEffect(() => {
-    if (!authReady || !firebaseUser?.uid) return;
-
-    const runAutoSync = () => {
-      if (dodoAutoVerifyLockRef.current) return;
-      const params = new URLSearchParams(window.location.search);
-      const urlReturn =
-        params.get('dodo_checkout') === '1' ||
-        Boolean(params.get('payment_id')) ||
-        Boolean(params.get('checkout_session_id'));
-
-      let storedReturn: {plan?: string; sessionId?: string; paymentId?: string; capturedAt?: number} | null = null;
-      let storedCheckout: {plan?: string; sessionId?: string; savedAt?: number} | null = null;
-      try {
-        const rawRet = localStorage.getItem('knous_pending_dodo_return');
-        if (rawRet) storedReturn = JSON.parse(rawRet);
-        const rawChk = localStorage.getItem('knous_pending_dodo_checkout');
-        if (rawChk) storedCheckout = JSON.parse(rawChk);
-      } catch {
-        // Ignore parse errors
-      }
-
-      const pid = (params.get('payment_id') || storedReturn?.paymentId || '').trim();
-      const sid = (
-        params.get('session_id') ||
-        params.get('checkout_session_id') ||
-        storedReturn?.sessionId ||
-        storedCheckout?.sessionId ||
-        profile.dodoLastSessionId ||
-        ''
-      ).trim();
-      const planHint = (
-        params.get('plan') ||
-        storedReturn?.plan ||
-        storedCheckout?.plan ||
-        ''
-      ).trim();
-
-      if (pid || (sid && (urlReturn || storedReturn || storedCheckout || profile.dodoLastSessionId))) {
-        // Clear pending immediately to prevent re-triggering loop
-        try {
-          localStorage.removeItem('knous_pending_dodo_return');
-          localStorage.removeItem('knous_pending_dodo_checkout');
-        } catch {}
-
-        handleVerifyDodoCheckout({
-          paymentId: pid || undefined,
-          sessionId: sid || undefined,
-          planHint: planHint || undefined,
-          silent: !(urlReturn || storedReturn),
-        });
-      }
-    };
-
-    runAutoSync();
-
-    const onWindowFocus = () => runAutoSync();
-    window.addEventListener('focus', onWindowFocus);
-    return () => window.removeEventListener('focus', onWindowFocus);
-  }, [authReady, firebaseUser?.uid]);
 
   const handleCancelMonthlyMembership = async () => {
     if (!firebaseUser) return;
