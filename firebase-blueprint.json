@@ -1,0 +1,619 @@
+{
+  "entities": {
+    "UserPrivateAccount": {
+      "title": "UserPrivateAccount",
+      "description": "Private user account containing PII, DOB, preferences, vibe profile, weekly slot RSVP, verification receipt metadata, approximate coordinates, reliability metrics, blocks, and membership metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "dob": { "type": "string", "maxLength": 20 },
+        "gender": { "type": "string", "maxLength": 30 },
+        "city": { "type": "string", "maxLength": 60 },
+        "language": { "type": "string", "maxLength": 50 },
+        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "interests": { "type": "array" },
+        "vibeTags": { "type": "array" },
+        "selectedSlot": { "type": "string", "maxLength": 60 },
+        "agePreference": { "type": "string", "maxLength": 30 },
+        "distanceKm": { "type": "number" },
+        "groupMode": { "type": "string", "enum": ["mixed", "women_only"] },
+        "locationGranted": { "type": "boolean" },
+        "areaLabel": { "type": "string", "maxLength": 120 },
+        "approxLat": { "type": "number" },
+        "approxLng": { "type": "number" },
+        "verified": { "type": "boolean" },
+        "verificationPaid": { "type": "boolean" },
+        "verificationMethod": { "type": "string", "maxLength": 40 },
+        "verificationCountry": { "type": "string", "maxLength": 60 },
+        "verificationSessionId": { "type": "string", "maxLength": 80 },
+        "livenessChecked": { "type": "boolean" },
+        "reliabilityScore": { "type": "number" },
+        "meetupsAttended": { "type": "number" },
+        "noShowCount": { "type": "number" },
+        "isCityHost": { "type": "boolean" },
+        "referredByCode": { "type": "string", "maxLength": 40 },
+        "membershipPlan": { "type": "string", "enum": ["free_first", "single", "monthly"] },
+        "nextBillingDate": { "type": "string", "maxLength": 30 },
+        "membershipCancelled": { "type": "boolean" },
+        "dodoSubscriptionId": { "type": "string", "maxLength": 128 },
+        "dodoLastSessionId": { "type": "string", "maxLength": 128 },
+        "blockedMemberIds": { "type": "array" },
+        "accountStatus": { "type": "string", "enum": ["active", "restricted", "banned"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "email",
+        "firstName",
+        "dob",
+        "gender",
+        "city",
+        "language",
+        "avatarUrl",
+        "interests",
+        "vibeTags",
+        "agePreference",
+        "distanceKm",
+        "groupMode",
+        "locationGranted",
+        "areaLabel",
+        "approxLat",
+        "approxLng",
+        "verified",
+        "verificationPaid",
+        "membershipPlan",
+        "nextBillingDate",
+        "membershipCancelled",
+        "blockedMemberIds",
+        "accountStatus",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberPublicProfile": {
+      "title": "MemberPublicProfile",
+      "description": "PII-free member card used for group matching, city host badge, and internal reliability weighting.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "firstName": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ageBracket": { "type": "string", "maxLength": 20 },
+        "approxAge": { "type": "number" },
+        "gender": { "type": "string", "maxLength": 30 },
+        "city": { "type": "string", "maxLength": 60 },
+        "areaLabel": { "type": "string", "maxLength": 120 },
+        "approxLat": { "type": "number" },
+        "approxLng": { "type": "number" },
+        "language": { "type": "string", "maxLength": 50 },
+        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "interests": { "type": "array" },
+        "vibeTags": { "type": "array" },
+        "selectedSlot": { "type": "string", "maxLength": 60 },
+        "groupMode": { "type": "string", "enum": ["mixed", "women_only"] },
+        "verified": { "type": "boolean" },
+        "reliabilityScore": { "type": "number" },
+        "meetupsAttended": { "type": "number" },
+        "noShowCount": { "type": "number" },
+        "isCityHost": { "type": "boolean" },
+        "accountStatus": { "type": "string", "enum": ["active", "restricted", "banned"] },
+        "activeGroupId": { "type": "string", "maxLength": 128 },
+        "isSeeded": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "firstName",
+        "ageBracket",
+        "approxAge",
+        "gender",
+        "city",
+        "areaLabel",
+        "approxLat",
+        "approxLng",
+        "language",
+        "avatarUrl",
+        "interests",
+        "vibeTags",
+        "groupMode",
+        "verified",
+        "accountStatus",
+        "activeGroupId",
+        "updatedAt"
+      ]
+    },
+    "SocialGroup": {
+      "title": "SocialGroup",
+      "description": "A 5-6 person matched group with a 48-hour room and public meetup plan.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 100 },
+        "city": { "type": "string", "maxLength": 60 },
+        "groupMode": { "type": "string", "enum": ["mixed", "women_only"] },
+        "sharedInterests": { "type": "array" },
+        "memberCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "expired", "completed"] },
+        "venueType": { "type": "string", "maxLength": 40 },
+        "venueName": { "type": "string", "maxLength": 120 },
+        "meetupDay": { "type": "string", "maxLength": 40 },
+        "meetupTime": { "type": "string", "maxLength": 30 },
+        "scheduledSlot": { "type": "string", "maxLength": 60 },
+        "confirmedVenueLink": { "type": "string", "maxLength": 300 },
+        "meetupConfirmed": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "expiresAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "city",
+        "groupMode",
+        "sharedInterests",
+        "memberCount",
+        "status",
+        "venueType",
+        "venueName",
+        "meetupDay",
+        "meetupTime",
+        "meetupConfirmed",
+        "createdBy",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupMemberRecord": {
+      "title": "GroupMemberRecord",
+      "description": "Membership document gating access to group messages, meetup check-in status, city host flag, and meetup updates.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "firstName": { "type": "string", "maxLength": 40 },
+        "ageBracket": { "type": "string", "maxLength": 20 },
+        "gender": { "type": "string", "maxLength": 30 },
+        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "sharedInterests": { "type": "array" },
+        "vibeTags": { "type": "array" },
+        "verified": { "type": "boolean" },
+        "isCityHost": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "left"] },
+        "meetupCheckIn": { "type": "string", "enum": ["none", "checked_in", "home_safe"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "firstName",
+        "ageBracket",
+        "gender",
+        "avatarUrl",
+        "sharedInterests",
+        "vibeTags",
+        "verified",
+        "status",
+        "meetupCheckIn",
+        "joinedAt"
+      ]
+    },
+    "GroupAttendanceMark": {
+      "title": "GroupAttendanceMark",
+      "description": "Peer attendance confirmation or no-show mark recorded per reporter and target member inside a group.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 256 },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 40 },
+        "attended": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "groupId", "reporterUid", "targetUid", "targetName", "attended", "createdAt"]
+    },
+    "GroupMessage": {
+      "title": "GroupMessage",
+      "description": "Message inside a 48-hour group room.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 40 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "isSystem": { "type": "boolean" },
+        "flaggedWarning": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderName", "text", "isSystem", "createdAt"]
+    },
+    "VenueProposal": {
+      "title": "VenueProposal",
+      "description": "Democratic public venue proposal and vote tally inside a 48h group room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "proposerUid": { "type": "string", "maxLength": 128 },
+        "proposerName": { "type": "string", "maxLength": 40 },
+        "venueType": { "type": "string", "maxLength": 40 },
+        "venueName": { "type": "string", "maxLength": 120 },
+        "areaHint": { "type": "string", "maxLength": 120 },
+        "mapUrl": { "type": "string", "maxLength": 300 },
+        "meetupDay": { "type": "string", "maxLength": 40 },
+        "meetupTime": { "type": "string", "maxLength": 30 },
+        "voterUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "proposerUid",
+        "proposerName",
+        "venueType",
+        "venueName",
+        "areaHint",
+        "mapUrl",
+        "meetupDay",
+        "meetupTime",
+        "voterUids",
+        "createdAt"
+      ]
+    },
+    "MeetupFeedback": {
+      "title": "MeetupFeedback",
+      "description": "Double-blind private post-meetup yes/no response between two members.",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string", "maxLength": 128 },
+        "toUid": { "type": "string", "maxLength": 128 },
+        "meetupRating": { "type": "string", "enum": ["Great", "Good", "Neutral", "Poor", "Unsafe"] },
+        "wouldMeetAgain": { "type": "string", "enum": ["yes", "no"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "meetupRating", "wouldMeetAgain", "createdAt"]
+    },
+    "MutualConnection": {
+      "title": "MutualConnection",
+      "description": "Mutual friendship record tracking 3-meetup Permanent Friend milestones.",
+      "type": "object",
+      "properties": {
+        "pairId": { "type": "string", "maxLength": 256 },
+        "uidA": { "type": "string", "maxLength": 128 },
+        "uidB": { "type": "string", "maxLength": 128 },
+        "nameA": { "type": "string", "maxLength": 40 },
+        "nameB": { "type": "string", "maxLength": 40 },
+        "sharedInterests": { "type": "array" },
+        "meetupsCompleted": { "type": "number" },
+        "permanentFriend": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "pairId",
+        "uidA",
+        "uidB",
+        "nameA",
+        "nameB",
+        "sharedInterests",
+        "meetupsCompleted",
+        "permanentFriend",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConnectionMessage": {
+      "title": "ConnectionMessage",
+      "description": "1-on-1 message between mutually connected friends planning a re-meet.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 40 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderName", "text", "createdAt"]
+    },
+    "TopicClub": {
+      "title": "TopicClub",
+      "description": "Recurring 4-week topic micro-club for verified KnoUs members.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 80 },
+        "topic": { "type": "string", "maxLength": 40 },
+        "description": { "type": "string", "maxLength": 400 },
+        "city": { "type": "string", "maxLength": 60 },
+        "scheduleLabel": { "type": "string", "maxLength": 80 },
+        "groupMode": { "type": "string", "enum": ["mixed", "women_only"] },
+        "weekNumber": { "type": "number" },
+        "totalWeeks": { "type": "number" },
+        "memberCount": { "type": "number" },
+        "hostUid": { "type": "string", "maxLength": 128 },
+        "hostName": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["active", "completed"] },
+        "isSeeded": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "title",
+        "topic",
+        "description",
+        "city",
+        "scheduleLabel",
+        "groupMode",
+        "weekNumber",
+        "totalWeeks",
+        "memberCount",
+        "hostUid",
+        "hostName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClubMemberRecord": {
+      "title": "ClubMemberRecord",
+      "description": "Membership record inside a 4-week topic club.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "firstName": { "type": "string", "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 300 },
+        "isCityHost": { "type": "boolean" },
+        "role": { "type": "string", "enum": ["host", "member"] },
+        "joinedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "firstName", "avatarUrl", "isCityHost", "role", "joinedAt"]
+    },
+    "ClubMessage": {
+      "title": "ClubMessage",
+      "description": "Live discussion message inside a 4-week topic club.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 40 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderName", "text", "createdAt"]
+    },
+    "PartnerVenue": {
+      "title": "PartnerVenue",
+      "description": "Local cafe, park, or activity partner offering optional member perks (no table booking).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 100 },
+        "category": { "type": "string", "maxLength": 40 },
+        "city": { "type": "string", "maxLength": 60 },
+        "areaHint": { "type": "string", "maxLength": 120 },
+        "perkTitle": { "type": "string", "maxLength": 100 },
+        "perkDetails": { "type": "string", "maxLength": 300 },
+        "passCodePrefix": { "type": "string", "maxLength": 24 },
+        "mapUrl": { "type": "string", "maxLength": 300 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "name",
+        "category",
+        "city",
+        "areaHint",
+        "perkTitle",
+        "perkDetails",
+        "passCodePrefix",
+        "mapUrl",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReferralPass": {
+      "title": "ReferralPass",
+      "description": "Verified +1 friend referral pass created by verified members.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorUid": { "type": "string", "maxLength": 128 },
+        "creatorName": { "type": "string", "maxLength": 40 },
+        "city": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["available", "redeemed"] },
+        "redeemedByUid": { "type": "string", "maxLength": 128 },
+        "redeemedByName": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "creatorUid",
+        "creatorName",
+        "city",
+        "status",
+        "redeemedByUid",
+        "redeemedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Live in-app notification item for group matches, venue confirmations, clubs, referrals, and mutual connections.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 100 },
+        "body": { "type": "string", "maxLength": 400 },
+        "category": {
+          "type": "string",
+          "enum": ["verification", "group", "venue", "connection", "safety", "club", "referral", "host"]
+        },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "title", "body", "category", "read", "createdAt"]
+    },
+    "BillingReceipt": {
+      "title": "BillingReceipt",
+      "description": "Immutable billing & complimentary meetup ledger record for a member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "dateLabel": { "type": "string", "maxLength": 40 },
+        "label": { "type": "string", "maxLength": 100 },
+        "amount": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Paid", "Complimentary", "Active", "Cancelled"] },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "dateLabel", "label", "amount", "status", "note", "createdAt"]
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "Safety or misconduct report reviewed by Trust & Safety.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "reportedUid": { "type": "string", "maxLength": 128 },
+        "reportedMember": { "type": "string", "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 60 },
+        "severity": { "type": "string", "enum": ["High", "Medium"] },
+        "status": {
+          "type": "string",
+          "enum": ["Pending Human Review", "Temporary Hold", "Resolved", "Permanent Ban"]
+        },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "reporterUid",
+        "reportedUid",
+        "reportedMember",
+        "category",
+        "severity",
+        "status",
+        "summary",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AccountAppeal": {
+      "title": "AccountAppeal",
+      "description": "Human review appeal submitted by a temporarily restricted member.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "firstName": { "type": "string", "maxLength": 40 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "status": {
+          "type": "string",
+          "enum": ["Pending Human Review", "Approved - Restored", "Upheld"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "email", "firstName", "message", "status", "createdAt", "updatedAt"]
+    },
+    "WaitlistEntry": {
+      "title": "WaitlistEntry",
+      "description": "Public city launch email interest capture.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "city": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "city", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivateAccount" },
+      "description": "Private user account PII and preferences restricted to owner or admin."
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Member notification inbox."
+    },
+    "/users/{userId}/receipts/{receiptId}": {
+      "schema": { "$ref": "#/entities/BillingReceipt" },
+      "description": "Immutable member verification and meetup receipt ledger."
+    },
+    "/memberProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/MemberPublicProfile" },
+      "description": "PII-free matching profiles for verified active members."
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/SocialGroup" },
+      "description": "Matched 5-6 person social groups and 48h meetup plans."
+    },
+    "/groups/{groupId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/GroupMemberRecord" },
+      "description": "Group membership gate subcollection."
+    },
+    "/groups/{groupId}/attendance/{recordId}": {
+      "schema": { "$ref": "#/entities/GroupAttendanceMark" },
+      "description": "Peer attendance & no-show confirmations inside a group."
+    },
+    "/groups/{groupId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/GroupMessage" },
+      "description": "48-hour live group room messages."
+    },
+    "/groups/{groupId}/venueProposals/{proposalId}": {
+      "schema": { "$ref": "#/entities/VenueProposal" },
+      "description": "Democratic public venue proposals and votes inside a group."
+    },
+    "/groups/{groupId}/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/MeetupFeedback" },
+      "description": "Double-blind private post-meetup feedback."
+    },
+    "/connections/{pairId}": {
+      "schema": { "$ref": "#/entities/MutualConnection" },
+      "description": "Mutual connections and 3-meetup Permanent Friend tracker."
+    },
+    "/connections/{pairId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ConnectionMessage" },
+      "description": "1-on-1 re-meet chat messages between mutually connected members."
+    },
+    "/clubs/{clubId}": {
+      "schema": { "$ref": "#/entities/TopicClub" },
+      "description": "Recurring 4-week topic micro-clubs."
+    },
+    "/clubs/{clubId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/ClubMemberRecord" },
+      "description": "Member gate subcollection for 4-week topic micro-clubs."
+    },
+    "/clubs/{clubId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ClubMessage" },
+      "description": "Live discussion messages inside a 4-week topic micro-club."
+    },
+    "/partnerVenues/{partnerId}": {
+      "schema": { "$ref": "#/entities/PartnerVenue" },
+      "description": "Local cafe and public activity perks directory."
+    },
+    "/referrals/{code}": {
+      "schema": { "$ref": "#/entities/ReferralPass" },
+      "description": "Verified +1 friend referral pass codes and redemption ledger."
+    },
+    "/safetyReports/{reportId}": {
+      "schema": { "$ref": "#/entities/SafetyReport" },
+      "description": "User-submitted safety reports for human review."
+    },
+    "/appeals/{appealId}": {
+      "schema": { "$ref": "#/entities/AccountAppeal" },
+      "description": "Account restriction human-review appeals."
+    },
+    "/waitlist/{entryId}": {
+      "schema": { "$ref": "#/entities/WaitlistEntry" },
+      "description": "City launch waitlist signups."
+    }
+  }
+}

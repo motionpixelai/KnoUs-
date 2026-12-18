@@ -1,0 +1,1268 @@
+import 'dotenv/config';
+import crypto from 'crypto';
+import express, {NextFunction, Request, Response} from 'express';
+import fs from 'fs';
+import path from 'path';
+import {fileURLToPath} from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = 3000;
+
+interface PublicVenueCandidate {
+  id: string;
+  name: string;
+  category: string;
+  areaHint: string;
+  lat: number;
+  lng: number;
+  mapUrl: string;
+  source: 'openstreetmap' | 'directory';
+}
+
+interface VerifiedFirebaseUser {
+  uid: string;
+  email: string;
+  emailVerified: boolean;
+}
+
+interface AuthenticatedRequest extends Request {
+  firebaseUser?: VerifiedFirebaseUser;
+}
+
+const OVERPASS_TAG_MAP: Record<string, string> = {
+  Cafe: 'node["amenity"="cafe"](around:4500,LAT,LNG);way["amenity"="cafe"](around:4500,LAT,LNG);',
+  Park: 'node["leisure"="park"](around:5500,LAT,LNG);way["leisure"="park"](around:5500,LAT,LNG);',
+  Library:
+    'node["amenity"="library"](around:6500,LAT,LNG);way["amenity"="library"](around:6500,LAT,LNG);',
+  Mall: 'node["shop"="mall"](around:7000,LAT,LNG);way["shop"="mall"](around:7000,LAT,LNG);',
+  Activity:
+    'node["tourism"="museum"](around:6500,LAT,LNG);node["leisure"="bowling_alley"](around:6500,LAT,LNG);node["amenity"="community_centre"](around:6500,LAT,LNG);',
+};
+
+const CITY_PUBLIC_FALLBACKS: Record<string, PublicVenueCandidate[]> = {
+  Austin: [
+    {
+      id: 'fb_austin_cafe',
+      name: 'Mozart’s Coffee Roasters (Public Lakeside Deck)',
+      category: 'Cafe',
+      areaHint: 'Lake Austin Blvd · Public Patio',
+      lat: 30.295,
+      lng: -97.784,
+      mapUrl: 'https://www.openstreetmap.org/?mlat=30.295&mlon=-97.784#map=16/30.295/-97.784',
+      source: 'directory',
+    },
+    {
+      id: 'fb_austin_park',
+      name: 'Zilker Metropolitan Park (Trailhead Lawn)',
+      category: 'Park',
+      areaHint: 'Barton Springs Rd · Public Park',
+      lat: 30.266,
+      lng: -97.772,
+      mapUrl: 'https://www.openstreetmap.org/?mlat=30.266&mlon=-97.772#map=16/30.266/-97.772',
+      source: 'directory',
+    },
+    {
+      id: 'fb_austin_lib',
+      name: 'Austin Central Library (Public Reading Atrium)',
+      category: 'Library',
+      areaHint: 'W Cesar Chavez St · Downtown',
+      lat: 30.265,
+      lng: -97.752,
+      mapUrl: 'https://www.openstreetmap.org/?mlat=30.265&mlon=-97.752#map=16/30.265/-97.752',
+      source: 'directory',
+    },
+  ],
+};
+
+// Load Firebase Project ID for Firebase Auth JWT verification
+function loadFirebaseProjectId(): string {
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {projectId?: string};
+      if (parsed.projectId) return parsed.projectId;
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return process.env.FIREBASE_PROJECT_ID || '';
+}
+
+const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+
+let cachedCerts: {certs: Record<string, string>; expiresAt: number} | null = null;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedCerts && now < cachedCerts.expiresAt) {
+    return cachedCerts.certs;
+  }
+  const res = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
+  );
+  if (!res.ok) {
+    throw new Error('Could not fetch Google public signing keys');
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  const cc = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/);
+  const ttlMs = maxAgeMatch ? Number(maxAgeMatch[1]) * 1000 : 3600 * 1000;
+  cachedCerts = {certs, expiresAt: now + ttlMs};
+  return certs;
+}
+
+function base64UrlDecode(str: string): Buffer {
+  const padded = str.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64');
+}
+
+async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('Invalid token structure');
+  }
+
+  const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8')) as {
+    alg?: string;
+    kid?: string;
+  };
+  const payload = JSON.parse(base64UrlDecode(parts[1]).toString('utf8')) as {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+    email?: string;
+    email_verified?: boolean;
+  };
+
+  if (header.alg !== 'RS256' || !header.kid) {
+    throw new Error('Unsupported token algorithm');
+  }
+  if (!FIREBASE_PROJECT_ID || payload.aud !== FIREBASE_PROJECT_ID) {
+    throw new Error('Token audience mismatch');
+  }
+  if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) {
+    throw new Error('Token issuer mismatch');
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('Token expired');
+  }
+  if (!payload.sub || typeof payload.sub !== 'string') {
+    throw new Error('Missing subject UID');
+  }
+
+  const certs = await getFirebasePublicCerts();
+  const cert = certs[header.kid];
+  if (!cert) {
+    throw new Error('Unknown signing key ID');
+  }
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${parts[0]}.${parts[1]}`);
+  const signature = base64UrlDecode(parts[2]);
+  if (!verifier.verify(cert, signature)) {
+    throw new Error('Invalid token signature');
+  }
+
+  return {
+    uid: payload.sub,
+    email: String(payload.email || ''),
+    emailVerified: Boolean(payload.email_verified),
+  };
+}
+
+async function requireFirebaseAuth(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({error: 'Authentication required'});
+    return;
+  }
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    res.status(401).json({error: 'Missing bearer token'});
+    return;
+  }
+  try {
+    const user = await verifyFirebaseIdToken(token);
+    if (!user.emailVerified) {
+      res.status(403).json({error: 'Verified email required'});
+      return;
+    }
+    req.firebaseUser = user;
+    next();
+  } catch {
+    res.status(401).json({error: 'Invalid or expired authentication token'});
+  }
+}
+
+// Didit Webhook canonical JSON helper & in-memory verified webhook status cache
+const verifiedDiditWebhookStatuses = new Map<
+  string,
+  {status: string; vendorData: string; updatedAt: number}
+>();
+
+function sortJsonDeep(val: unknown): unknown {
+  if (Array.isArray(val)) {
+    return val.map(sortJsonDeep);
+  }
+  if (val !== null && typeof val === 'object') {
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(val as Record<string, unknown>).sort()) {
+      sorted[key] = sortJsonDeep((val as Record<string, unknown>)[key]);
+    }
+    return sorted;
+  }
+  return val;
+}
+
+function safeCompareHex(a: string, b: string): boolean {
+  try {
+    const bufA = Buffer.from(a.toLowerCase(), 'utf8');
+    const bufB = Buffer.from(b.toLowerCase(), 'utf8');
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  } catch {
+    return false;
+  }
+}
+
+function verifyDiditWebhookSignature(
+  rawBody: Buffer,
+  parsedJson: unknown,
+  headers: Request['headers'],
+  secret: string
+): boolean {
+  const tsHeader = headers['x-timestamp'];
+  const tsNum = Number(Array.isArray(tsHeader) ? tsHeader[0] : tsHeader);
+  if (!Number.isFinite(tsNum)) return false;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - tsNum) > 300) return false;
+
+  const sigV2 = String(headers['x-signature-v2'] || '');
+  const sigV2Prev = String(headers['x-signature-v2-previous'] || '');
+  const sigRaw = String(headers['x-signature'] || '');
+  const sigRawPrev = String(headers['x-signature-previous'] || '');
+
+  const canonicalJson = JSON.stringify(sortJsonDeep(parsedJson));
+  const expectedV2 = crypto.createHmac('sha256', secret).update(canonicalJson).digest('hex');
+  if (sigV2 && safeCompareHex(sigV2, expectedV2)) return true;
+  if (sigV2Prev && safeCompareHex(sigV2Prev, expectedV2)) return true;
+
+  const expectedRaw = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+  if (sigRaw && safeCompareHex(sigRaw, expectedRaw)) return true;
+  if (sigRawPrev && safeCompareHex(sigRawPrev, expectedRaw)) return true;
+
+  return false;
+}
+
+type DodoPlanKey = 'verification' | 'single' | 'monthly';
+
+interface VerifiedDodoEventRecord {
+  eventType: string;
+  paymentStatus: string;
+  paymentId: string;
+  subscriptionId: string;
+  sessionId: string;
+  uid: string;
+  plan: string;
+  updatedAt: number;
+}
+
+const verifiedDodoWebhookEvents = new Map<string, VerifiedDodoEventRecord>();
+const dodoSessionOwners = new Map<string, {uid: string; plan: DodoPlanKey; createdAt: number}>();
+
+function getDodoConfig() {
+  const apiKey = (process.env.DODO_PAYMENTS_API_KEY || '').trim();
+  const webhookKey = (process.env.DODO_PAYMENTS_WEBHOOK_KEY || '').trim();
+  const products: Record<DodoPlanKey, string> = {
+    verification: (process.env.DODO_PRODUCT_VERIFICATION || '').trim(),
+    single: (process.env.DODO_PRODUCT_SINGLE_PASS || '').trim(),
+    monthly: (process.env.DODO_PRODUCT_MONTHLY || '').trim(),
+  };
+  const envOverride = (process.env.DODO_PAYMENTS_ENVIRONMENT || '').trim().toLowerCase();
+  const isLive =
+    envOverride === 'live_mode' ||
+    envOverride === 'live' ||
+    (!envOverride && apiKey.startsWith('dodo_live_'));
+  const baseUrl = isLive ? 'https://live.dodopayments.com' : 'https://test.dodopayments.com';
+  const mode: 'live' | 'test' = isLive ? 'live' : 'test';
+  const missingSecrets: string[] = [];
+  if (!apiKey) missingSecrets.push('DODO_PAYMENTS_API_KEY');
+  if (!webhookKey) missingSecrets.push('DODO_PAYMENTS_WEBHOOK_KEY');
+  if (!products.verification) missingSecrets.push('DODO_PRODUCT_VERIFICATION');
+  if (!products.single) missingSecrets.push('DODO_PRODUCT_SINGLE_PASS');
+  if (!products.monthly) missingSecrets.push('DODO_PRODUCT_MONTHLY');
+
+  return {
+    apiKey,
+    webhookKey,
+    products,
+    baseUrl,
+    mode,
+    configured: Boolean(
+      apiKey && products.verification && products.single && products.monthly
+    ),
+    webhookConfigured: Boolean(webhookKey),
+    missingSecrets,
+  };
+}
+
+function verifyDodoWebhookSignature(
+  rawBody: Buffer,
+  headers: Request['headers'],
+  secret: string
+): boolean {
+  const webhookId = String(headers['webhook-id'] || '').trim();
+  const webhookTimestamp = String(headers['webhook-timestamp'] || '').trim();
+  const webhookSignature = String(headers['webhook-signature'] || '').trim();
+  if (!webhookId || !webhookTimestamp || !webhookSignature) return false;
+
+  const tsNum = Number(webhookTimestamp);
+  if (!Number.isFinite(tsNum)) return false;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - tsNum) > 300) return false;
+
+  const strippedSecret = secret.startsWith('whsec_') ? secret.slice(6) : secret;
+  let secretBytes: Buffer;
+  try {
+    secretBytes = Buffer.from(strippedSecret, 'base64');
+    if (secretBytes.length === 0) {
+      secretBytes = Buffer.from(secret, 'utf8');
+    }
+  } catch {
+    secretBytes = Buffer.from(secret, 'utf8');
+  }
+
+  const signedContent = `${webhookId}.${webhookTimestamp}.${rawBody.toString('utf8')}`;
+  const expectedSig = crypto.createHmac('sha256', secretBytes).update(signedContent).digest('base64');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+
+  const signatures = webhookSignature.split(/\s+/);
+  for (const token of signatures) {
+    const commaIdx = token.indexOf(',');
+    if (commaIdx === -1) continue;
+    const version = token.slice(0, commaIdx);
+    const sigVal = token.slice(commaIdx + 1);
+    if (version !== 'v1' || !sigVal) continue;
+    try {
+      const providedBuf = Buffer.from(sigVal, 'utf8');
+      if (
+        providedBuf.length === expectedBuf.length &&
+        crypto.timingSafeEqual(providedBuf, expectedBuf)
+      ) {
+        return true;
+      }
+    } catch {
+      // Continue checking remaining signatures
+    }
+  }
+  return false;
+}
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeNum(raw: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function getSafeCallbackBaseUrl(req: Request): string {
+  const configured = (process.env.APP_URL || '').trim();
+  if (configured.startsWith('https://') || configured.startsWith('http://')) {
+    return configured.replace(/\/+$/, '');
+  }
+  const proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : req.protocol || 'https';
+  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').replace(
+    /[^a-zA-Z0-9.:-]/g,
+    ''
+  );
+  return `${proto}://${host}`;
+}
+
+async function fetchOsmVenues(
+  lat: number,
+  lng: number,
+  category: string
+): Promise<PublicVenueCandidate[]> {
+  const template = OVERPASS_TAG_MAP[category] || OVERPASS_TAG_MAP.Cafe;
+  const queryBody = `[out:json][timeout:6];(${template.replace(/LAT/g, String(lat)).replace(/LNG/g, String(lng))});out center 18;`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5500);
+  try {
+    const res = await fetch('https://overpass-api.de/api/interpreter', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+        'User-Agent': 'KnoUs-Community-Meetups/1.0',
+      },
+      body: `data=${encodeURIComponent(queryBody)}`,
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as {
+      elements?: Array<{
+        id: number;
+        lat?: number;
+        lon?: number;
+        center?: {lat: number; lon: number};
+        tags?: Record<string, string>;
+      }>;
+    };
+
+    const seenNames = new Set<string>();
+    const results: PublicVenueCandidate[] = [];
+
+    for (const el of json.elements || []) {
+      const name = (el.tags?.name || '').trim();
+      if (!name || seenNames.has(name.toLowerCase())) continue;
+      const vLat = el.lat ?? el.center?.lat;
+      const vLng = el.lon ?? el.center?.lon;
+      if (typeof vLat !== 'number' || typeof vLng !== 'number') continue;
+
+      seenNames.add(name.toLowerCase());
+      const street = el.tags?.['addr:street'] || el.tags?.['addr:suburb'] || el.tags?.['addr:city'];
+      const areaHint = street ? `${street} · Public ${category}` : `Nearby Public ${category}`;
+      results.push({
+        id: `osm_${el.id}`,
+        name: name.slice(0, 110),
+        category,
+        areaHint: areaHint.slice(0, 110),
+        lat: Math.round(vLat * 1000) / 1000,
+        lng: Math.round(vLng * 1000) / 1000,
+        mapUrl: `https://www.openstreetmap.org/?mlat=${vLat.toFixed(4)}&mlon=${vLng.toFixed(4)}#map=17/${vLat.toFixed(4)}/${vLng.toFixed(4)}`,
+        source: 'openstreetmap',
+      });
+      if (results.length >= 6) break;
+    }
+
+    return results;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function buildEmailContent(
+  type: string,
+  userEmail: string,
+  payload: Record<string, unknown>
+): {subject: string; html: string; text: string} {
+  const firstName = escapeHtml(String(payload.firstName || 'Member').slice(0, 40));
+  const venueName = escapeHtml(String(payload.venueName || 'Public Venue').slice(0, 120));
+  const meetupDay = escapeHtml(String(payload.meetupDay || 'Weekend').slice(0, 40));
+  const meetupTime = escapeHtml(String(payload.meetupTime || '10:30 AM').slice(0, 30));
+  const groupTitle = escapeHtml(String(payload.groupTitle || 'Your KnoUs Circle').slice(0, 100));
+  const peerName = escapeHtml(String(payload.peerName || 'A group member').slice(0, 40));
+  const sessionToken = escapeHtml(String(payload.sessionId || '').slice(0, 80));
+
+  switch (type) {
+    case 'verification_confirmed':
+      return {
+        subject: 'KnoUs Identity Verified — Welcome to the Community',
+        text: `Hi ${firstName}, your identity verification (${sessionToken}) is complete. Your first verified KnoUs group meetup is free.`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs · Meet. Know. Connect.</p><h2 style="margin:8px 0 12px;">You are Verified 18+, ${firstName}</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Your identity verification session (${sessionToken}) is confirmed. Your first verified group meetup pass ($0.00) is ready.</p><p style="color:#a1a1aa;font-size:12px;margin-top:20px;">KnoUs never stores your original government ID files. Public meetups only.</p></div>`,
+      };
+    case 'group_matched':
+      return {
+        subject: `Your KnoUs Group Is Ready: ${groupTitle}`,
+        text: `Hi ${firstName}, your matched 5-6 person circle "${groupTitle}" is open for 48 hours (${meetupDay} at ${meetupTime}). Open KnoUs to vote on a public venue.`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs 48-Hour Room Open</p><h2 style="margin:8px 0 12px;">Your group is ready, ${firstName}</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Circle: <strong>${groupTitle}</strong><br/>Slot: ${meetupDay} at ${meetupTime}</p><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Open your 48-hour room to break the ice and vote on a public cafe, park, library, or activity venue.</p></div>`,
+      };
+    case 'meetup_confirmed':
+      return {
+        subject: `Meetup Confirmed: ${venueName} (${meetupDay})`,
+        text: `Hi ${firstName}, your group confirmed ${venueName} on ${meetupDay} at ${meetupTime}. Please check in on KnoUs when you arrive and confirm when you get home safely.`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">Public Meetup Confirmed</p><h2 style="margin:8px 0 12px;">${venueName}</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">When: <strong>${meetupDay} at ${meetupTime}</strong></p><p style="color:#a1a1aa;font-size:12px;margin-top:16px;">Remember: KnoUs never books venues. Meet strictly in public places and use the Safety Check-In toggle inside your 48h room.</p></div>`,
+      };
+    case 'mutual_connection':
+      return {
+        subject: `Mutual Connection Unlocked with ${peerName}`,
+        text: `Hi ${firstName}, you and ${peerName} both chose "Yes" in private double-blind feedback! Your 1-on-1 Re-Meet Chat is now open in KnoUs.`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">Double-Blind Mutual Match</p><h2 style="margin:8px 0 12px;">Mutual Connection with ${peerName}</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">You both wanted to meet again! Open your Connections tab to plan another public coffee or walk and progress toward the 3-Meetup Permanent Friend badge.</p></div>`,
+      };
+    case 'referral_redeemed':
+      return {
+        subject: 'KnoUs +1 Verified Friend Pass Activated',
+        text: `Hi ${firstName}, your +1 Friend Referral Pass (${escapeHtml(String(payload.referralCode || 'KNOUS'))}) is recorded. Welcome to our verified community!`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs +1 Friend Pass</p><h2 style="margin:8px 0 12px;">Friend Pass Activated, ${firstName}</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Referral code <strong>${escapeHtml(String(payload.referralCode || 'KNOUS'))}</strong> has been linked to your verified KnoUs profile. Enjoy meeting trustworthy verified adults in your city.</p></div>`,
+      };
+    case 'payment_confirmed': {
+      const planLabel = escapeHtml(String(payload.planLabel || 'KnoUs Pass').slice(0, 80));
+      const amountLabel = escapeHtml(String(payload.amount || '$3.99').slice(0, 20));
+      const paymentRef = escapeHtml(String(payload.paymentId || '').slice(0, 80));
+      return {
+        subject: `KnoUs Payment Receipt: ${planLabel} (${amountLabel})`,
+        text: `Hi ${firstName}, your Dodo Payments transaction for ${planLabel} (${amountLabel}) succeeded. Reference: ${paymentRef || 'Verified'}.`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs Payment Receipt</p><h2 style="margin:8px 0 12px;">Payment Confirmed (${amountLabel})</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Plan: <strong>${planLabel}</strong><br/>Reference: ${paymentRef || 'Dodo Verified'}</p><p style="color:#a1a1aa;font-size:12px;margin-top:16px;">Your membership access is active in your KnoUs account.</p></div>`,
+      };
+    }
+    default:
+      return {
+        subject: 'KnoUs Email Alerts Connected',
+        text: `Hi ${firstName}, real-time Resend email notifications are connected for ${userEmail}. You will receive updates for group matches, confirmed venues, and mutual connections.`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs Email Notifications</p><h2 style="margin:8px 0 12px;">Email alerts are active, ${firstName}</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Resend transactional email delivery is active for your verified account (${escapeHtml(userEmail)}).</p></div>`,
+      };
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', true);
+
+  // Raw-body route for Didit Webhook MUST come before express.json()
+  app.post(
+    '/api/didit/webhook',
+    express.raw({type: 'application/json', limit: '256kb'}),
+    (req: Request, res: Response) => {
+      const secret = (process.env.DIDIT_WEBHOOK_SECRET || '').trim();
+      if (!secret) {
+        res.status(503).json({error: 'Didit webhook secret not configured'});
+        return;
+      }
+      const rawBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+      let parsed: {
+        session_id?: string;
+        status?: string;
+        vendor_data?: string;
+        webhook_type?: string;
+      };
+      try {
+        parsed = JSON.parse(rawBuf.toString('utf8'));
+      } catch {
+        res.status(400).json({error: 'Invalid JSON payload'});
+        return;
+      }
+
+      if (!verifyDiditWebhookSignature(rawBuf, parsed, req.headers, secret)) {
+        res.status(401).json({error: 'Invalid Didit webhook signature'});
+        return;
+      }
+
+      if (parsed.session_id && parsed.status) {
+        verifiedDiditWebhookStatuses.set(String(parsed.session_id), {
+          status: String(parsed.status),
+          vendorData: String(parsed.vendor_data || ''),
+          updatedAt: Date.now(),
+        });
+      }
+
+      res.json({received: true});
+    }
+  );
+
+  // Raw-body route for Dodo Payments Standard Webhooks MUST come before express.json()
+  app.post(
+    '/api/dodo/webhook',
+    express.raw({type: 'application/json', limit: '256kb'}),
+    (req: Request, res: Response) => {
+      const secret = (process.env.DODO_PAYMENTS_WEBHOOK_KEY || '').trim();
+      if (!secret) {
+        res.status(503).json({error: 'Dodo webhook key not configured'});
+        return;
+      }
+
+      const rawBuf = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+      if (!verifyDodoWebhookSignature(rawBuf, req.headers, secret)) {
+        res.status(401).json({error: 'Invalid Dodo webhook signature'});
+        return;
+      }
+
+      let parsed: {
+        type?: string;
+        data?: {
+          payment_id?: string;
+          subscription_id?: string;
+          checkout_session_id?: string;
+          status?: string;
+          metadata?: {uid?: string; plan?: string};
+        };
+      };
+      try {
+        parsed = JSON.parse(rawBuf.toString('utf8'));
+      } catch {
+        res.status(400).json({error: 'Invalid JSON payload'});
+        return;
+      }
+
+      const eventType = String(parsed.type || '');
+      const payload = parsed.data || {};
+      const paymentId = String(payload.payment_id || '');
+      const subscriptionId = String(payload.subscription_id || '');
+      const sessionId = String(payload.checkout_session_id || '');
+      const rawStatus = String(payload.status || '');
+      const derivedStatus =
+        eventType === 'payment.succeeded' ||
+        eventType === 'subscription.active' ||
+        eventType === 'subscription.renewed'
+          ? 'succeeded'
+          : eventType === 'payment.failed'
+          ? 'failed'
+          : eventType === 'subscription.cancelled'
+          ? 'cancelled'
+          : rawStatus || 'processing';
+
+      const record: VerifiedDodoEventRecord = {
+        eventType,
+        paymentStatus: derivedStatus,
+        paymentId,
+        subscriptionId,
+        sessionId,
+        uid: String(payload.metadata?.uid || ''),
+        plan: String(payload.metadata?.plan || ''),
+        updatedAt: Date.now(),
+      };
+
+      if (verifiedDodoWebhookEvents.size > 1000) {
+        verifiedDodoWebhookEvents.clear();
+      }
+      if (sessionId) verifiedDodoWebhookEvents.set(`session:${sessionId}`, record);
+      if (paymentId) verifiedDodoWebhookEvents.set(`payment:${paymentId}`, record);
+      if (subscriptionId) verifiedDodoWebhookEvents.set(`sub:${subscriptionId}`, record);
+
+      res.json({received: true});
+    }
+  );
+
+  app.use(express.json({limit: '100kb'}));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ok: true});
+  });
+
+  // Safe boolean integration status (no secret values exposed)
+  app.get('/api/integrations/status', (_req, res) => {
+    const diditConfigured = Boolean(
+      (process.env.DIDIT_API_KEY || '').trim() && (process.env.DIDIT_WORKFLOW_ID || '').trim()
+    );
+    const diditWebhookConfigured = Boolean((process.env.DIDIT_WEBHOOK_SECRET || '').trim());
+    const resendConfigured = Boolean((process.env.RESEND_API_KEY || '').trim());
+    const customDomainEmailConfigured = Boolean((process.env.RESEND_FROM_EMAIL || '').trim());
+    const dodo = getDodoConfig();
+
+    res.json({
+      diditConfigured,
+      diditWebhookConfigured,
+      resendConfigured,
+      customDomainEmailConfigured,
+      dodoConfigured: dodo.configured,
+      dodoWebhookConfigured: dodo.webhookConfigured,
+      dodoMode: dodo.configured ? dodo.mode : 'unconfigured',
+      dodoMissingSecrets: dodo.missingSecrets,
+    });
+  });
+
+  // Dodo Payments: Create Checkout Session (Firebase-authenticated)
+  app.post('/api/dodo/checkout', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const dodo = getDodoConfig();
+    const rawPlan = String((req.body as {plan?: string})?.plan || '').trim();
+    const plan: DodoPlanKey | null =
+      rawPlan === 'verification' || rawPlan === 'single' || rawPlan === 'monthly' ? rawPlan : null;
+    if (!plan) {
+      res.status(400).json({error: 'Invalid payment plan selected'});
+      return;
+    }
+
+    const productId = dodo.products[plan];
+    if (!dodo.apiKey || !productId) {
+      res.json({
+        mode: 'config_required',
+        missingSecrets: dodo.missingSecrets,
+      });
+      return;
+    }
+
+    const user = req.firebaseUser!;
+    const rawName = String((req.body as {customerName?: string})?.customerName || '')
+      .trim()
+      .slice(0, 60);
+    const customerName = rawName || user.email.split('@')[0] || 'KnoUs Member';
+    const appBaseUrl = getSafeCallbackBaseUrl(req);
+    const returnUrl = `${appBaseUrl}/?dodo_checkout=1&plan=${encodeURIComponent(plan)}`;
+
+    try {
+      const response = await fetch(`${dodo.baseUrl}/checkouts`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${dodo.apiKey}`,
+        },
+        body: JSON.stringify({
+          product_cart: [{product_id: productId, quantity: 1}],
+          customer: {
+            email: user.email,
+            name: customerName,
+          },
+          return_url: returnUrl,
+          metadata: {
+            uid: user.uid,
+            plan,
+          },
+        }),
+      });
+
+      const data = (await response.json()) as {
+        session_id?: string;
+        checkout_url?: string;
+        message?: string;
+        error?: string;
+      };
+
+      if (!response.ok || !data.session_id || !data.checkout_url) {
+        res.status(502).json({
+          error: data.message || data.error || 'Could not create Dodo checkout session',
+        });
+        return;
+      }
+
+      if (!data.checkout_url.startsWith('https://')) {
+        res.status(502).json({error: 'Invalid checkout URL returned by Dodo Payments'});
+        return;
+      }
+
+      if (dodoSessionOwners.size > 1000) {
+        dodoSessionOwners.clear();
+      }
+      dodoSessionOwners.set(data.session_id, {
+        uid: user.uid,
+        plan,
+        createdAt: Date.now(),
+      });
+
+      res.json({
+        mode: 'dodo_live',
+        dodoMode: dodo.mode,
+        sessionId: String(data.session_id),
+        checkoutUrl: String(data.checkout_url),
+        plan,
+      });
+    } catch {
+      res.status(502).json({error: 'Unable to reach Dodo Payments service'});
+    }
+  });
+
+  // Dodo Payments: Verify Checkout Session Status (Firebase-authenticated + owner guard)
+  app.get(
+    '/api/dodo/checkout/:sessionId',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const sessionId = String(req.params.sessionId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{4,128}$/.test(sessionId)) {
+        res.status(400).json({error: 'Invalid checkout session ID format'});
+        return;
+      }
+
+      const dodo = getDodoConfig();
+      if (!dodo.apiKey) {
+        res.json({
+          mode: 'config_required',
+          missingSecrets: dodo.missingSecrets,
+        });
+        return;
+      }
+
+      const user = req.firebaseUser!;
+      const ownerRecord = dodoSessionOwners.get(sessionId);
+      if (ownerRecord && ownerRecord.uid !== user.uid) {
+        res.status(403).json({error: 'Checkout session belongs to a different member'});
+        return;
+      }
+
+      const cachedBySession = verifiedDodoWebhookEvents.get(`session:${sessionId}`);
+
+      try {
+        const response = await fetch(
+          `${dodo.baseUrl}/checkouts/${encodeURIComponent(sessionId)}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${dodo.apiKey}`,
+            },
+          }
+        );
+
+        const data = (await response.json()) as {
+          session_id?: string;
+          id?: string;
+          payment_id?: string | null;
+          payment_status?: string | null;
+          subscription_id?: string | null;
+          customer_email?: string | null;
+          metadata?: {uid?: string; plan?: string};
+          message?: string;
+        };
+
+        if (!response.ok) {
+          if (cachedBySession && (!cachedBySession.uid || cachedBySession.uid === user.uid)) {
+            res.json({
+              mode: 'dodo_live',
+              sessionId,
+              paymentId: cachedBySession.paymentId,
+              subscriptionId: cachedBySession.subscriptionId,
+              paymentStatus: cachedBySession.paymentStatus,
+              succeeded: cachedBySession.paymentStatus === 'succeeded',
+              plan: cachedBySession.plan || ownerRecord?.plan || '',
+            });
+            return;
+          }
+          res.status(502).json({error: data.message || 'Could not retrieve Dodo checkout status'});
+          return;
+        }
+
+        if (data.metadata?.uid && data.metadata.uid !== user.uid) {
+          res.status(403).json({error: 'Checkout session belongs to a different member'});
+          return;
+        }
+        if (
+          !data.metadata?.uid &&
+          data.customer_email &&
+          data.customer_email.toLowerCase() !== user.email.toLowerCase()
+        ) {
+          res.status(403).json({error: 'Checkout email mismatch'});
+          return;
+        }
+
+        const paymentId = String(data.payment_id || cachedBySession?.paymentId || '');
+        let subscriptionId = String(data.subscription_id || cachedBySession?.subscriptionId || '');
+        let paymentStatus = String(
+          data.payment_status || cachedBySession?.paymentStatus || 'pending'
+        );
+
+        if (paymentId && paymentStatus !== 'succeeded') {
+          const cachedByPay = verifiedDodoWebhookEvents.get(`payment:${paymentId}`);
+          if (cachedByPay && cachedByPay.paymentStatus === 'succeeded') {
+            paymentStatus = 'succeeded';
+            if (!subscriptionId && cachedByPay.subscriptionId) {
+              subscriptionId = cachedByPay.subscriptionId;
+            }
+          } else {
+            try {
+              const payRes = await fetch(
+                `${dodo.baseUrl}/payments/${encodeURIComponent(paymentId)}`,
+                {
+                  method: 'GET',
+                  headers: {Authorization: `Bearer ${dodo.apiKey}`},
+                }
+              );
+              if (payRes.ok) {
+                const payJson = (await payRes.json()) as {
+                  status?: string;
+                  subscription_id?: string | null;
+                };
+                if (payJson.status) {
+                  paymentStatus = String(payJson.status);
+                }
+                if (!subscriptionId && payJson.subscription_id) {
+                  subscriptionId = String(payJson.subscription_id);
+                }
+              }
+            } catch {
+              // Keep session paymentStatus
+            }
+          }
+        }
+
+        res.json({
+          mode: 'dodo_live',
+          dodoMode: dodo.mode,
+          sessionId: String(data.session_id || data.id || sessionId),
+          paymentId,
+          subscriptionId,
+          paymentStatus,
+          succeeded: paymentStatus === 'succeeded' || paymentStatus === 'active',
+          plan: String(data.metadata?.plan || cachedBySession?.plan || ownerRecord?.plan || ''),
+        });
+      } catch {
+        res.status(502).json({error: 'Unable to reach Dodo Payments service'});
+      }
+    }
+  );
+
+  // Dodo Payments: Cancel Monthly Subscription at Next Billing Date (Firebase-authenticated + owner guard)
+  app.post(
+    '/api/dodo/subscriptions/cancel',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const subscriptionId = String(
+        (req.body as {subscriptionId?: string})?.subscriptionId || ''
+      ).trim();
+      if (!/^[a-zA-Z0-9_-]{4,128}$/.test(subscriptionId)) {
+        res.status(400).json({error: 'Invalid subscription ID format'});
+        return;
+      }
+
+      const dodo = getDodoConfig();
+      if (!dodo.apiKey) {
+        res.json({
+          mode: 'config_required',
+          missingSecrets: dodo.missingSecrets,
+        });
+        return;
+      }
+
+      const user = req.firebaseUser!;
+      try {
+        const subCheckRes = await fetch(
+          `${dodo.baseUrl}/subscriptions/${encodeURIComponent(subscriptionId)}`,
+          {
+            method: 'GET',
+            headers: {Authorization: `Bearer ${dodo.apiKey}`},
+          }
+        );
+        if (!subCheckRes.ok) {
+          res.status(404).json({error: 'Subscription not found in Dodo Payments'});
+          return;
+        }
+        const subData = (await subCheckRes.json()) as {
+          metadata?: {uid?: string};
+          customer?: {email?: string};
+        };
+        const ownsByUid = subData.metadata?.uid && subData.metadata.uid === user.uid;
+        const ownsByEmail =
+          subData.customer?.email &&
+          subData.customer.email.toLowerCase() === user.email.toLowerCase();
+        if (!ownsByUid && !ownsByEmail) {
+          res.status(403).json({error: 'Subscription belongs to a different member'});
+          return;
+        }
+
+        const patchRes = await fetch(
+          `${dodo.baseUrl}/subscriptions/${encodeURIComponent(subscriptionId)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${dodo.apiKey}`,
+            },
+            body: JSON.stringify({
+              cancel_at_next_billing_date: true,
+            }),
+          }
+        );
+        const patchJson = (await patchRes.json()) as {
+          status?: string;
+          cancel_at_next_billing_date?: boolean;
+          message?: string;
+        };
+        if (!patchRes.ok) {
+          res.status(502).json({
+            error: patchJson.message || 'Could not cancel Dodo subscription',
+          });
+          return;
+        }
+
+        res.json({
+          mode: 'dodo_live',
+          subscriptionId,
+          cancelAtNextBillingDate: Boolean(patchJson.cancel_at_next_billing_date ?? true),
+          status: String(patchJson.status || 'active'),
+        });
+      } catch {
+        res.status(502).json({error: 'Unable to reach Dodo Payments service'});
+      }
+    }
+  );
+
+  // Didit v3 Create Verification Session (Firebase-authenticated)
+  app.post('/api/didit/session', requireFirebaseAuth, async (req: AuthenticatedRequest, res) => {
+    const apiKey = (process.env.DIDIT_API_KEY || '').trim();
+    const workflowId = (process.env.DIDIT_WORKFLOW_ID || '').trim();
+    if (!apiKey || !workflowId) {
+      res.json({
+        mode: 'config_required',
+        missingSecrets: ['DIDIT_API_KEY', 'DIDIT_WORKFLOW_ID'],
+      });
+      return;
+    }
+
+    const user = req.firebaseUser!;
+    const baseUrl = getSafeCallbackBaseUrl(req);
+    const callbackUrl = `${baseUrl}/?didit_callback=1`;
+
+    try {
+      const response = await fetch('https://verification.didit.me/v3/session/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          workflow_id: workflowId,
+          vendor_data: user.uid,
+          callback: callbackUrl,
+          contact_details: {
+            email: user.email,
+            send_notification_emails: false,
+          },
+        }),
+      });
+
+      const data = (await response.json()) as {
+        session_id?: string;
+        url?: string;
+        status?: string;
+        detail?: string;
+        message?: string;
+      };
+
+      if (!response.ok || !data.session_id || !data.url) {
+        res.status(502).json({
+          error: data.detail || data.message || 'Didit verification session could not be created',
+        });
+        return;
+      }
+
+      if (!data.url.startsWith('https://')) {
+        res.status(502).json({error: 'Invalid verification redirect URL returned by Didit'});
+        return;
+      }
+
+      res.json({
+        mode: 'didit_live',
+        sessionId: String(data.session_id),
+        url: String(data.url),
+        status: String(data.status || 'Not Started'),
+      });
+    } catch {
+      res.status(502).json({error: 'Unable to reach Didit verification service'});
+    }
+  });
+
+  // Didit v3 Check Session Decision (Firebase-authenticated + vendor_data ownership guard)
+  app.get(
+    '/api/didit/session/:sessionId/decision',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const sessionId = String(req.params.sessionId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{4,128}$/.test(sessionId)) {
+        res.status(400).json({error: 'Invalid verification session ID format'});
+        return;
+      }
+
+      const apiKey = (process.env.DIDIT_API_KEY || '').trim();
+      if (!apiKey) {
+        res.json({
+          mode: 'config_required',
+          missingSecrets: ['DIDIT_API_KEY', 'DIDIT_WORKFLOW_ID'],
+        });
+        return;
+      }
+
+      const user = req.firebaseUser!;
+      const cachedWebhook = verifiedDiditWebhookStatuses.get(sessionId);
+
+      try {
+        const response = await fetch(
+          `https://verification.didit.me/v3/session/${encodeURIComponent(sessionId)}/decision/`,
+          {
+            method: 'GET',
+            headers: {
+              'x-api-key': apiKey,
+            },
+          }
+        );
+
+        const data = (await response.json()) as {
+          session_id?: string;
+          status?: string;
+          vendor_data?: string;
+          id_verification?: {
+            document_type?: string;
+            issuing_state_name?: string;
+            issuing_state?: string;
+            age?: number;
+          };
+          detail?: string;
+        };
+
+        if (!response.ok) {
+          if (cachedWebhook && cachedWebhook.vendorData === user.uid) {
+            res.json({
+              mode: 'didit_live',
+              sessionId,
+              status: cachedWebhook.status,
+              approved: cachedWebhook.status === 'Approved',
+            });
+            return;
+          }
+          res.status(502).json({error: data.detail || 'Could not retrieve Didit verification status'});
+          return;
+        }
+
+        if (data.vendor_data && data.vendor_data !== user.uid) {
+          res.status(403).json({error: 'Session belongs to a different member'});
+          return;
+        }
+
+        const effectiveStatus = String(data.status || cachedWebhook?.status || 'In Progress');
+        res.json({
+          mode: 'didit_live',
+          sessionId: String(data.session_id || sessionId),
+          status: effectiveStatus,
+          approved: effectiveStatus === 'Approved',
+          documentType: data.id_verification?.document_type || '',
+          issuingCountry:
+            data.id_verification?.issuing_state_name || data.id_verification?.issuing_state || '',
+          ageOver18:
+            typeof data.id_verification?.age === 'number'
+              ? data.id_verification.age >= 18
+              : true,
+        });
+      } catch {
+        res.status(502).json({error: 'Unable to reach Didit verification service'});
+      }
+    }
+  );
+
+  // Resend Transactional Email Notifications (Firebase-authenticated, strict recipient = caller's verified email)
+  app.post(
+    '/api/notifications/email',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const apiKey = (process.env.RESEND_API_KEY || '').trim();
+      if (!apiKey) {
+        res.json({
+          mode: 'config_required',
+          missingSecrets: ['RESEND_API_KEY'],
+        });
+        return;
+      }
+
+      const user = req.firebaseUser!;
+      if (!user.email) {
+        res.status(400).json({error: 'Signed-in account has no email address'});
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        type?: string;
+        data?: Record<string, unknown>;
+      };
+      const allowedTypes = [
+        'verification_confirmed',
+        'group_matched',
+        'meetup_confirmed',
+        'mutual_connection',
+        'referral_redeemed',
+        'payment_confirmed',
+        'test_email',
+      ];
+      const msgType = allowedTypes.includes(String(body.type || ''))
+        ? String(body.type)
+        : 'test_email';
+
+      const fromEmail =
+        (process.env.RESEND_FROM_EMAIL || '').trim() || 'KnoUs <onboarding@resend.dev>';
+      const content = buildEmailContent(msgType, user.email, body.data || {});
+
+      try {
+        const response = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            from: fromEmail,
+            to: [user.email],
+            subject: content.subject,
+            html: content.html,
+            text: content.text,
+          }),
+        });
+
+        const data = (await response.json()) as {id?: string; message?: string};
+        if (!response.ok) {
+          res.status(502).json({error: data.message || 'Resend email delivery failed'});
+          return;
+        }
+
+        res.json({
+          mode: 'resend_live',
+          emailId: String(data.id || ''),
+          recipient: user.email,
+        });
+      } catch {
+        res.status(502).json({error: 'Unable to reach Resend email API'});
+      }
+    }
+  );
+
+  app.get('/api/venues/nearby', async (req, res) => {
+    const lat = sanitizeNum(req.query.lat, -90, 90, 30.27);
+    const lng = sanitizeNum(req.query.lng, -180, 180, -97.74);
+    const rawCat = typeof req.query.category === 'string' ? req.query.category : 'Cafe';
+    const category = Object.keys(OVERPASS_TAG_MAP).includes(rawCat) ? rawCat : 'Cafe';
+    const city = typeof req.query.city === 'string' ? req.query.city.slice(0, 60) : 'Austin';
+
+    const osmVenues = await fetchOsmVenues(lat, lng, category);
+    if (osmVenues.length > 0) {
+      res.json({venues: osmVenues, source: 'openstreetmap', city});
+      return;
+    }
+
+    const austinDefaults = CITY_PUBLIC_FALLBACKS.Austin.filter((v) => v.category === category);
+    const fallbackList =
+      austinDefaults.length > 0
+        ? austinDefaults
+        : [
+            {
+              id: `dir_${category.toLowerCase()}_1`,
+              name: `${city.split(',')[0].trim() || 'Central'} Public ${category}`,
+              category,
+              areaHint: `Approx. zone ${lat.toFixed(2)}, ${lng.toFixed(2)} · Public space`,
+              lat,
+              lng,
+              mapUrl: `https://www.openstreetmap.org/?mlat=${lat.toFixed(3)}&mlon=${lng.toFixed(3)}#map=15/${lat.toFixed(3)}/${lng.toFixed(3)}`,
+              source: 'directory' as const,
+            },
+          ];
+
+    res.json({venues: fallbackList, source: 'directory', city});
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const {createServer: createViteServer} = await import('vite');
+    const vite = await createViteServer({
+      server: {middlewareMode: true},
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexPath = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexPath)) {
+        res.sendFile(indexPath);
+      } else {
+        res.status(404).send('Build output not found');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`KnoUs server running on http://0.0.0.0:${PORT}`);
+  });
+}
+
+startServer();

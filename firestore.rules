@@ -1,0 +1,958 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Boot-time connectivity check
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- HELPER PRIMITIVES ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'knous074@gmail.com' ||
+        request.auth.token.email == 'kudleadgo@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isGroupMember(groupId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isClubMember(clubId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/clubs/$(clubId)/members/$(request.auth.uid));
+    }
+
+    function isConnectionParticipant(pairId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/connections/$(pairId)) && (
+          get(/databases/$(database)/documents/connections/$(pairId)).data.uidA == request.auth.uid ||
+          get(/databases/$(database)/documents/connections/$(pairId)).data.uidB == request.auth.uid
+        );
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidHostUnlockUser(inc, ex) {
+      return !('isCityHost' in inc) ||
+        inc.isCityHost == false ||
+        (('isCityHost' in ex) && ex.isCityHost == true) ||
+        (
+          ex.verified == true && (
+            ('meetupsAttended' in inc && inc.meetupsAttended >= 3) ||
+            ('meetupsAttended' in ex && ex.meetupsAttended >= 3)
+          )
+        );
+    }
+
+    function isBoundedAttendanceUserUpdate(inc, ex) {
+      return (
+        !('meetupsAttended' in inc.diff(ex).affectedKeys()) ||
+        (
+          (('meetupsAttended' in ex) && inc.meetupsAttended >= ex.meetupsAttended && inc.meetupsAttended <= ex.meetupsAttended + 1) ||
+          (!('meetupsAttended' in ex) && inc.meetupsAttended <= 1)
+        )
+      ) && (
+        !('noShowCount' in inc.diff(ex).affectedKeys()) ||
+        !('noShowCount' in ex) ||
+        inc.noShowCount >= ex.noShowCount
+      );
+    }
+
+    // --- VALIDATION BLUEPRINTS ---
+    function isValidUserAccount(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'firstName', 'dob', 'gender', 'city', 'language',
+          'avatarUrl', 'interests', 'vibeTags', 'agePreference', 'distanceKm',
+          'groupMode', 'locationGranted', 'areaLabel', 'approxLat', 'approxLng',
+          'verified', 'verificationPaid', 'membershipPlan', 'nextBillingDate',
+          'membershipCancelled', 'blockedMemberIds', 'accountStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'firstName', 'dob', 'gender', 'city', 'language',
+          'avatarUrl', 'interests', 'vibeTags', 'selectedSlot', 'agePreference', 'distanceKm',
+          'groupMode', 'locationGranted', 'areaLabel', 'approxLat', 'approxLng',
+          'verified', 'verificationPaid', 'verificationMethod', 'verificationCountry',
+          'verificationSessionId', 'livenessChecked',
+          'reliabilityScore', 'meetupsAttended', 'noShowCount', 'isCityHost', 'referredByCode',
+          'membershipPlan', 'nextBillingDate', 'membershipCancelled',
+          'dodoSubscriptionId', 'dodoLastSessionId',
+          'blockedMemberIds',
+          'accountStatus', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidString(data.email, 3, 160) &&
+        isValidString(data.firstName, 1, 40) &&
+        isValidString(data.dob, 4, 20) &&
+        isValidString(data.gender, 1, 30) &&
+        isValidString(data.city, 1, 60) &&
+        isValidString(data.language, 1, 50) &&
+        isValidString(data.avatarUrl, 0, 300) &&
+        isValidStringList(data.interests, 25) &&
+        isValidStringList(data.vibeTags, 10) &&
+        (!('selectedSlot' in data) || isValidString(data.selectedSlot, 0, 60)) &&
+        isValidString(data.agePreference, 1, 30) &&
+        data.distanceKm is number && data.distanceKm >= 1 && data.distanceKm <= 100 &&
+        data.groupMode in ['mixed', 'women_only'] &&
+        data.locationGranted is bool &&
+        isValidString(data.areaLabel, 1, 120) &&
+        data.approxLat is number && data.approxLat >= -90 && data.approxLat <= 90 &&
+        data.approxLng is number && data.approxLng >= -180 && data.approxLng <= 180 &&
+        data.verified is bool &&
+        data.verificationPaid is bool &&
+        (!('verificationMethod' in data) || isValidString(data.verificationMethod, 0, 40)) &&
+        (!('verificationCountry' in data) || isValidString(data.verificationCountry, 0, 60)) &&
+        (!('verificationSessionId' in data) || isValidString(data.verificationSessionId, 0, 80)) &&
+        (!('livenessChecked' in data) || data.livenessChecked is bool) &&
+        (!('reliabilityScore' in data) || (data.reliabilityScore is number && data.reliabilityScore >= 0 && data.reliabilityScore <= 100)) &&
+        (!('meetupsAttended' in data) || (data.meetupsAttended is number && data.meetupsAttended >= 0 && data.meetupsAttended <= 500)) &&
+        (!('noShowCount' in data) || (data.noShowCount is number && data.noShowCount >= 0 && data.noShowCount <= 200)) &&
+        (!('isCityHost' in data) || data.isCityHost is bool) &&
+        (!('referredByCode' in data) || isValidString(data.referredByCode, 0, 40)) &&
+        data.membershipPlan in ['free_first', 'single', 'monthly'] &&
+        isValidString(data.nextBillingDate, 1, 30) &&
+        data.membershipCancelled is bool &&
+        (!('dodoSubscriptionId' in data) || isValidString(data.dodoSubscriptionId, 0, 128)) &&
+        (!('dodoLastSessionId' in data) || isValidString(data.dodoLastSessionId, 0, 128)) &&
+        isValidStringList(data.blockedMemberIds, 50) &&
+        data.accountStatus in ['active', 'restricted', 'banned'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMemberPublicProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'firstName', 'ageBracket', 'approxAge', 'gender', 'city',
+          'areaLabel', 'approxLat', 'approxLng', 'language', 'avatarUrl',
+          'interests', 'vibeTags', 'groupMode', 'verified', 'accountStatus',
+          'activeGroupId', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'firstName', 'ageBracket', 'approxAge', 'gender', 'city',
+          'areaLabel', 'approxLat', 'approxLng', 'language', 'avatarUrl',
+          'interests', 'vibeTags', 'selectedSlot', 'groupMode', 'verified',
+          'reliabilityScore', 'meetupsAttended', 'noShowCount', 'isCityHost',
+          'accountStatus', 'activeGroupId', 'isSeeded', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidString(data.firstName, 1, 40) &&
+        isValidString(data.ageBracket, 2, 20) &&
+        data.approxAge is number && data.approxAge >= 18 && data.approxAge <= 110 &&
+        isValidString(data.gender, 1, 30) &&
+        isValidString(data.city, 1, 60) &&
+        isValidString(data.areaLabel, 1, 120) &&
+        data.approxLat is number && data.approxLat >= -90 && data.approxLat <= 90 &&
+        data.approxLng is number && data.approxLng >= -180 && data.approxLng <= 180 &&
+        isValidString(data.language, 1, 50) &&
+        isValidString(data.avatarUrl, 0, 300) &&
+        isValidStringList(data.interests, 25) &&
+        isValidStringList(data.vibeTags, 10) &&
+        (!('selectedSlot' in data) || isValidString(data.selectedSlot, 0, 60)) &&
+        data.groupMode in ['mixed', 'women_only'] &&
+        data.verified is bool &&
+        (!('reliabilityScore' in data) || (data.reliabilityScore is number && data.reliabilityScore >= 0 && data.reliabilityScore <= 100)) &&
+        (!('meetupsAttended' in data) || (data.meetupsAttended is number && data.meetupsAttended >= 0 && data.meetupsAttended <= 500)) &&
+        (!('noShowCount' in data) || (data.noShowCount is number && data.noShowCount >= 0 && data.noShowCount <= 200)) &&
+        (!('isCityHost' in data) || data.isCityHost is bool) &&
+        data.accountStatus in ['active', 'restricted', 'banned'] &&
+        isValidString(data.activeGroupId, 0, 128) &&
+        (!('isSeeded' in data) || data.isSeeded is bool) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSocialGroup(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'city', 'groupMode', 'sharedInterests', 'memberCount',
+          'status', 'venueType', 'venueName', 'meetupDay', 'meetupTime',
+          'meetupConfirmed', 'createdBy', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'city', 'groupMode', 'sharedInterests', 'memberCount',
+          'status', 'venueType', 'venueName', 'meetupDay', 'meetupTime',
+          'scheduledSlot', 'confirmedVenueLink',
+          'meetupConfirmed', 'createdBy', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidString(data.title, 1, 100) &&
+        isValidString(data.city, 1, 60) &&
+        data.groupMode in ['mixed', 'women_only'] &&
+        isValidStringList(data.sharedInterests, 15) &&
+        data.memberCount is number && data.memberCount >= 1 && data.memberCount <= 8 &&
+        data.status in ['active', 'expired', 'completed'] &&
+        isValidString(data.venueType, 1, 40) &&
+        isValidString(data.venueName, 1, 120) &&
+        isValidString(data.meetupDay, 1, 40) &&
+        isValidString(data.meetupTime, 1, 30) &&
+        (!('scheduledSlot' in data) || isValidString(data.scheduledSlot, 0, 60)) &&
+        (!('confirmedVenueLink' in data) || isValidString(data.confirmedVenueLink, 0, 300)) &&
+        data.meetupConfirmed is bool &&
+        isValidId(data.createdBy) &&
+        data.expiresAtMs is number &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGroupMemberRecord(data) {
+      return data.keys().hasAll([
+          'uid', 'firstName', 'ageBracket', 'gender', 'avatarUrl',
+          'sharedInterests', 'vibeTags', 'verified', 'status',
+          'meetupCheckIn', 'joinedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'firstName', 'ageBracket', 'gender', 'avatarUrl',
+          'sharedInterests', 'vibeTags', 'verified', 'isCityHost', 'status',
+          'meetupCheckIn', 'joinedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isValidString(data.firstName, 1, 40) &&
+        isValidString(data.ageBracket, 2, 20) &&
+        isValidString(data.gender, 1, 30) &&
+        isValidString(data.avatarUrl, 0, 300) &&
+        isValidStringList(data.sharedInterests, 15) &&
+        isValidStringList(data.vibeTags, 10) &&
+        data.verified is bool &&
+        (!('isCityHost' in data) || data.isCityHost is bool) &&
+        data.status in ['active', 'left'] &&
+        data.meetupCheckIn in ['none', 'checked_in', 'home_safe'] &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidGroupAttendanceMark(data) {
+      return data.keys().hasAll([
+          'id', 'groupId', 'reporterUid', 'targetUid', 'targetName', 'attended', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'groupId', 'reporterUid', 'targetUid', 'targetName', 'attended', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.groupId) &&
+        isValidId(data.reporterUid) &&
+        isValidId(data.targetUid) &&
+        isValidString(data.targetName, 1, 40) &&
+        data.attended is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGroupMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'text', 'isSystem', 'createdAt']) &&
+        data.keys().hasOnly(['senderId', 'senderName', 'text', 'isSystem', 'flaggedWarning', 'createdAt']) &&
+        isValidId(data.senderId) &&
+        isValidString(data.senderName, 1, 40) &&
+        isValidString(data.text, 1, 1000) &&
+        data.isSystem is bool &&
+        (!('flaggedWarning' in data) || isValidString(data.flaggedWarning, 0, 300)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidVenueProposal(data) {
+      return data.keys().hasAll([
+          'id', 'proposerUid', 'proposerName', 'venueType', 'venueName',
+          'areaHint', 'mapUrl', 'meetupDay', 'meetupTime', 'voterUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'proposerUid', 'proposerName', 'venueType', 'venueName',
+          'areaHint', 'mapUrl', 'meetupDay', 'meetupTime', 'voterUids', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.proposerUid) &&
+        isValidString(data.proposerName, 1, 40) &&
+        isValidString(data.venueType, 1, 40) &&
+        isValidString(data.venueName, 1, 120) &&
+        isValidString(data.areaHint, 0, 120) &&
+        isValidString(data.mapUrl, 0, 300) &&
+        isValidString(data.meetupDay, 1, 40) &&
+        isValidString(data.meetupTime, 1, 30) &&
+        isValidStringList(data.voterUids, 10) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMeetupFeedback(data) {
+      return data.keys().hasAll(['fromUid', 'toUid', 'meetupRating', 'wouldMeetAgain', 'createdAt']) &&
+        data.keys().hasOnly(['fromUid', 'toUid', 'meetupRating', 'wouldMeetAgain', 'createdAt']) &&
+        isValidId(data.fromUid) &&
+        isValidId(data.toUid) &&
+        data.meetupRating in ['Great', 'Good', 'Neutral', 'Poor', 'Unsafe'] &&
+        data.wouldMeetAgain in ['yes', 'no'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidConnection(data) {
+      return data.keys().hasAll([
+          'pairId', 'uidA', 'uidB', 'nameA', 'nameB', 'sharedInterests',
+          'meetupsCompleted', 'permanentFriend', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'pairId', 'uidA', 'uidB', 'nameA', 'nameB', 'sharedInterests',
+          'meetupsCompleted', 'permanentFriend', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.pairId) &&
+        isValidId(data.uidA) &&
+        isValidId(data.uidB) &&
+        isValidString(data.nameA, 1, 40) &&
+        isValidString(data.nameB, 1, 40) &&
+        isValidStringList(data.sharedInterests, 15) &&
+        data.meetupsCompleted is number && data.meetupsCompleted >= 1 && data.meetupsCompleted <= 100 &&
+        data.permanentFriend is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidConnectionMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['senderId', 'senderName', 'text', 'createdAt']) &&
+        isValidId(data.senderId) &&
+        isValidString(data.senderName, 1, 40) &&
+        isValidString(data.text, 1, 1000) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTopicClub(data) {
+      return data.keys().hasAll([
+          'id', 'title', 'topic', 'description', 'city', 'scheduleLabel',
+          'groupMode', 'weekNumber', 'totalWeeks', 'memberCount',
+          'hostUid', 'hostName', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'title', 'topic', 'description', 'city', 'scheduleLabel',
+          'groupMode', 'weekNumber', 'totalWeeks', 'memberCount',
+          'hostUid', 'hostName', 'status', 'isSeeded', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidString(data.title, 2, 80) &&
+        isValidString(data.topic, 2, 40) &&
+        isValidString(data.description, 4, 400) &&
+        isValidString(data.city, 1, 60) &&
+        isValidString(data.scheduleLabel, 2, 80) &&
+        data.groupMode in ['mixed', 'women_only'] &&
+        data.weekNumber is number && data.weekNumber >= 1 && data.weekNumber <= 4 &&
+        data.totalWeeks is number && data.totalWeeks == 4 &&
+        data.memberCount is number && data.memberCount >= 1 && data.memberCount <= 24 &&
+        isValidId(data.hostUid) &&
+        isValidString(data.hostName, 1, 40) &&
+        data.status in ['active', 'completed'] &&
+        (!('isSeeded' in data) || data.isSeeded is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClubMemberRecord(data) {
+      return data.keys().hasAll(['uid', 'firstName', 'avatarUrl', 'isCityHost', 'role', 'joinedAt']) &&
+        data.keys().hasOnly(['uid', 'firstName', 'avatarUrl', 'isCityHost', 'role', 'joinedAt']) &&
+        isValidId(data.uid) &&
+        isValidString(data.firstName, 1, 40) &&
+        isValidString(data.avatarUrl, 0, 300) &&
+        data.isCityHost is bool &&
+        data.role in ['host', 'member'] &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidClubMessage(data) {
+      return data.keys().hasAll(['senderId', 'senderName', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['senderId', 'senderName', 'text', 'createdAt']) &&
+        isValidId(data.senderId) &&
+        isValidString(data.senderName, 1, 40) &&
+        isValidString(data.text, 1, 1000) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPartnerVenue(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'category', 'city', 'areaHint', 'perkTitle',
+          'perkDetails', 'passCodePrefix', 'mapUrl', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'name', 'category', 'city', 'areaHint', 'perkTitle',
+          'perkDetails', 'passCodePrefix', 'mapUrl', 'active', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidString(data.name, 2, 100) &&
+        isValidString(data.category, 2, 40) &&
+        isValidString(data.city, 1, 60) &&
+        isValidString(data.areaHint, 1, 120) &&
+        isValidString(data.perkTitle, 2, 100) &&
+        isValidString(data.perkDetails, 2, 300) &&
+        isValidString(data.passCodePrefix, 2, 24) &&
+        isValidString(data.mapUrl, 0, 300) &&
+        data.active is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReferralPass(data) {
+      return data.keys().hasAll([
+          'code', 'creatorUid', 'creatorName', 'city', 'status',
+          'redeemedByUid', 'redeemedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'creatorUid', 'creatorName', 'city', 'status',
+          'redeemedByUid', 'redeemedByName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.code) &&
+        isValidId(data.creatorUid) &&
+        isValidString(data.creatorName, 1, 40) &&
+        isValidString(data.city, 1, 60) &&
+        data.status in ['available', 'redeemed'] &&
+        isValidString(data.redeemedByUid, 0, 128) &&
+        isValidString(data.redeemedByName, 0, 40) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserNotification(data) {
+      return data.keys().hasAll(['id', 'uid', 'title', 'body', 'category', 'read', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'title', 'body', 'category', 'read', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        isValidString(data.title, 1, 100) &&
+        isValidString(data.body, 1, 400) &&
+        data.category in ['verification', 'group', 'venue', 'connection', 'safety', 'club', 'referral', 'host'] &&
+        data.read is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidBillingReceipt(data) {
+      return data.keys().hasAll(['id', 'uid', 'dateLabel', 'label', 'amount', 'status', 'note', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'dateLabel', 'label', 'amount', 'status', 'note', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        isValidString(data.dateLabel, 1, 40) &&
+        isValidString(data.label, 1, 100) &&
+        isValidString(data.amount, 1, 20) &&
+        data.status in ['Paid', 'Complimentary', 'Active', 'Cancelled'] &&
+        isValidString(data.note, 0, 200) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSafetyReport(data) {
+      return data.keys().hasAll([
+          'reporterUid', 'reportedUid', 'reportedMember', 'category',
+          'severity', 'status', 'summary', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'reporterUid', 'reportedUid', 'reportedMember', 'category',
+          'severity', 'status', 'summary', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.reporterUid) &&
+        isValidId(data.reportedUid) &&
+        isValidString(data.reportedMember, 1, 80) &&
+        isValidString(data.category, 1, 60) &&
+        data.severity in ['High', 'Medium'] &&
+        data.status in ['Pending Human Review', 'Temporary Hold', 'Resolved', 'Permanent Ban'] &&
+        isValidString(data.summary, 1, 1000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAccountAppeal(data) {
+      return data.keys().hasAll(['id', 'uid', 'email', 'firstName', 'message', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'email', 'firstName', 'message', 'status', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        isValidString(data.email, 3, 160) &&
+        isValidString(data.firstName, 1, 40) &&
+        isValidString(data.message, 1, 1000) &&
+        data.status in ['Pending Human Review', 'Approved - Restored', 'Upheld'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWaitlistEntry(data) {
+      return data.keys().hasAll(['email', 'city', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'city', 'createdAt']) &&
+        isValidString(data.email, 3, 160) &&
+        isValidString(data.city, 1, 80) &&
+        data.createdAt is timestamp;
+    }
+
+    // --- COLLECTION RULES ---
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUserAccount(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().accountStatus == 'active' &&
+        (!('isCityHost' in incoming()) || incoming().isCityHost == false) &&
+        (!('reliabilityScore' in incoming()) || incoming().reliabilityScore == 100) &&
+        (!('meetupsAttended' in incoming()) || incoming().meetupsAttended == 0) &&
+        (!('noShowCount' in incoming()) || incoming().noShowCount == 0) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidUserAccount(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            isBoundedAttendanceUserUpdate(incoming(), existing()) &&
+            isValidHostUnlockUser(incoming(), existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'firstName', 'dob', 'gender', 'city', 'language', 'avatarUrl',
+              'interests', 'vibeTags', 'selectedSlot', 'agePreference', 'distanceKm',
+              'groupMode', 'locationGranted', 'areaLabel', 'approxLat', 'approxLng',
+              'verified', 'verificationPaid', 'verificationMethod', 'verificationCountry',
+              'verificationSessionId', 'livenessChecked',
+              'reliabilityScore', 'meetupsAttended', 'noShowCount', 'isCityHost', 'referredByCode',
+              'membershipPlan', 'nextBillingDate', 'membershipCancelled',
+              'blockedMemberIds', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      match /notifications/{notifId} {
+        allow get: if isValidId(userId) && isValidId(notifId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(notifId) && (isOwner(userId) || isAdmin()) &&
+          isValidUserNotification(incoming()) &&
+          incoming().id == notifId &&
+          incoming().uid == userId &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidId(notifId) && isValidUserNotification(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt && (
+            isAdmin() || (
+              isOwner(userId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['read'])
+            )
+          );
+        allow delete: if isValidId(userId) && isValidId(notifId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /receipts/{receiptId} {
+        allow get: if isValidId(userId) && isValidId(receiptId) && (isOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidId(receiptId) && (isOwner(userId) || isAdmin()) &&
+          isValidBillingReceipt(incoming()) &&
+          incoming().id == receiptId &&
+          incoming().uid == userId &&
+          incoming().createdAt == request.time;
+        allow update, delete: if isValidId(userId) && isValidId(receiptId) && isAdmin();
+      }
+    }
+
+    match /memberProfiles/{userId} {
+      allow get: if isValidId(userId) && isVerifiedUser() && (
+        existing().accountStatus == 'active' || isOwner(userId) || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (existing().accountStatus == 'active' || isAdmin());
+      allow create: if isValidId(userId) && isValidMemberPublicProfile(incoming()) &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().uid == request.auth.uid &&
+            incoming().accountStatus == 'active' &&
+            (!('isCityHost' in incoming()) || incoming().isCityHost == false) &&
+            (!('reliabilityScore' in incoming()) || incoming().reliabilityScore == 100) &&
+            (!('meetupsAttended' in incoming()) || incoming().meetupsAttended == 0) &&
+            (!('noShowCount' in incoming()) || incoming().noShowCount == 0) &&
+            !('isSeeded' in incoming())
+          )
+        );
+      allow update: if isValidId(userId) && isValidMemberPublicProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            isBoundedAttendanceUserUpdate(incoming(), existing()) &&
+            isValidHostUnlockUser(incoming(), existing()) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'firstName', 'ageBracket', 'approxAge', 'gender', 'city',
+              'areaLabel', 'approxLat', 'approxLng', 'language', 'avatarUrl',
+              'interests', 'vibeTags', 'selectedSlot', 'groupMode', 'verified',
+              'reliabilityScore', 'meetupsAttended', 'noShowCount', 'isCityHost',
+              'activeGroupId', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+    }
+
+    match /groups/{groupId} {
+      allow get: if isValidId(groupId) && isVerifiedUser() && (
+        existing().status == 'active' || isGroupMember(groupId) || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (existing().status == 'active' || isAdmin());
+      allow create: if isValidId(groupId) && isVerifiedUser() && isValidSocialGroup(incoming()) &&
+        incoming().id == groupId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(groupId) && isVerifiedUser() && isValidSocialGroup(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().status != 'completed' &&
+            isGroupMember(groupId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberCount', 'status', 'venueType', 'venueName',
+              'meetupDay', 'meetupTime', 'scheduledSlot', 'confirmedVenueLink',
+              'meetupConfirmed', 'updatedAt'
+            ])
+          ) || (
+            existing().status == 'active' &&
+            existing().memberCount < 6 &&
+            incoming().memberCount == existing().memberCount + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
+            (
+              existing().groupMode == 'mixed' ||
+              get(/databases/$(database)/documents/memberProfiles/$(request.auth.uid)).data.gender == 'Female'
+            ) &&
+            existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid))
+          )
+        );
+      allow delete: if isValidId(groupId) && isAdmin();
+
+      match /members/{memberUid} {
+        allow get: if isValidId(groupId) && isValidId(memberUid) && (
+          isOwner(memberUid) || isGroupMember(groupId) || isAdmin()
+        );
+        allow list: if isValidId(groupId) && (isGroupMember(groupId) || isAdmin());
+        allow create: if isValidId(groupId) && isValidId(memberUid) && isVerifiedUser() &&
+          isValidGroupMemberRecord(incoming()) &&
+          incoming().uid == memberUid &&
+          incoming().joinedAt == request.time && (
+            isOwner(memberUid) ||
+            isAdmin() ||
+            getAfter(/databases/$(database)/documents/groups/$(groupId)).data.createdBy == request.auth.uid
+          );
+        allow update: if isValidId(groupId) && isValidId(memberUid) &&
+          isValidGroupMemberRecord(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().joinedAt == existing().joinedAt && (
+            isAdmin() || (
+              isOwner(memberUid) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'meetupCheckIn'])
+            )
+          );
+        allow delete: if isValidId(groupId) && isValidId(memberUid) && (isOwner(memberUid) || isAdmin());
+      }
+
+      match /attendance/{recordId} {
+        allow get, list: if isValidId(groupId) && (isGroupMember(groupId) || isAdmin());
+        allow create: if isValidId(groupId) && isValidId(recordId) &&
+          isGroupMember(groupId) &&
+          isValidGroupAttendanceMark(incoming()) &&
+          incoming().id == recordId &&
+          incoming().groupId == groupId &&
+          incoming().reporterUid == request.auth.uid &&
+          incoming().targetUid != request.auth.uid &&
+          recordId == (request.auth.uid + '_' + incoming().targetUid) &&
+          incoming().createdAt == request.time;
+        allow update, delete: if isValidId(groupId) && isValidId(recordId) && isAdmin();
+      }
+
+      match /messages/{messageId} {
+        allow get: if isValidId(groupId) && isValidId(messageId) && (isGroupMember(groupId) || isAdmin());
+        allow list: if isValidId(groupId) && (isGroupMember(groupId) || isAdmin());
+        allow create: if isValidId(groupId) && isValidId(messageId) &&
+          isValidGroupMessage(incoming()) &&
+          incoming().createdAt == request.time && (
+            (isGroupMember(groupId) && incoming().isSystem == false && incoming().senderId == request.auth.uid) ||
+            (incoming().isSystem == true && incoming().senderId == 'system' && (
+              isGroupMember(groupId) ||
+              getAfter(/databases/$(database)/documents/groups/$(groupId)).data.createdBy == request.auth.uid
+            ))
+          );
+        allow update, delete: if isValidId(groupId) && isValidId(messageId) && isAdmin();
+      }
+
+      match /venueProposals/{proposalId} {
+        allow get: if isValidId(groupId) && isValidId(proposalId) && (isGroupMember(groupId) || isAdmin());
+        allow list: if isValidId(groupId) && (isGroupMember(groupId) || isAdmin());
+        allow create: if isValidId(groupId) && isValidId(proposalId) &&
+          isGroupMember(groupId) &&
+          isValidVenueProposal(incoming()) &&
+          incoming().id == proposalId &&
+          incoming().proposerUid == request.auth.uid &&
+          incoming().voterUids.size() == 1 &&
+          incoming().voterUids[0] == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(groupId) && isValidId(proposalId) &&
+          isValidVenueProposal(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().proposerUid == existing().proposerUid &&
+          incoming().createdAt == existing().createdAt && (
+            isAdmin() || (
+              isGroupMember(groupId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['voterUids'])
+            )
+          );
+        allow delete: if isValidId(groupId) && isValidId(proposalId) && (
+          isAdmin() || (isGroupMember(groupId) && existing().proposerUid == request.auth.uid)
+        );
+      }
+
+      match /feedback/{feedbackId} {
+        allow get: if isValidId(groupId) && isValidId(feedbackId) && (
+          isAdmin() ||
+          (isVerifiedUser() && existing().fromUid == request.auth.uid) ||
+          (
+            isVerifiedUser() &&
+            existing().toUid == request.auth.uid &&
+            existing().wouldMeetAgain == 'yes' &&
+            exists(/databases/$(database)/documents/groups/$(groupId)/feedback/$(request.auth.uid + '_' + existing().fromUid)) &&
+            get(/databases/$(database)/documents/groups/$(groupId)/feedback/$(request.auth.uid + '_' + existing().fromUid)).data.wouldMeetAgain == 'yes'
+          )
+        );
+        allow list: if isValidId(groupId) && (
+          isAdmin() || (isVerifiedUser() && existing().fromUid == request.auth.uid)
+        );
+        allow create: if isValidId(groupId) && isValidId(feedbackId) && isVerifiedUser() &&
+          isValidMeetupFeedback(incoming()) &&
+          incoming().fromUid == request.auth.uid &&
+          feedbackId == (request.auth.uid + '_' + incoming().toUid) &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(groupId) && isValidId(feedbackId) && isVerifiedUser() &&
+          isValidMeetupFeedback(incoming()) &&
+          incoming().fromUid == existing().fromUid &&
+          incoming().toUid == existing().toUid &&
+          existing().fromUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow delete: if isValidId(groupId) && isValidId(feedbackId) && (
+          isAdmin() || (isVerifiedUser() && existing().fromUid == request.auth.uid)
+        );
+      }
+    }
+
+    match /clubs/{clubId} {
+      allow get, list: if isVerifiedUser();
+      allow create: if isValidId(clubId) && isVerifiedUser() && isValidTopicClub(incoming()) &&
+        incoming().id == clubId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            incoming().hostUid == request.auth.uid &&
+            !('isSeeded' in incoming()) &&
+            incoming().memberCount == 1
+          )
+        );
+      allow update: if isValidId(clubId) && isVerifiedUser() && isValidTopicClub(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt']) &&
+            incoming().memberCount >= 1 &&
+            incoming().memberCount <= 24 &&
+            (
+              incoming().memberCount == existing().memberCount + 1 ||
+              incoming().memberCount == existing().memberCount - 1
+            )
+          ) || (
+            existing().hostUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['weekNumber', 'status', 'scheduleLabel', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(clubId) && isAdmin();
+
+      match /members/{memberUid} {
+        allow get, list: if isValidId(clubId) && isVerifiedUser();
+        allow create: if isValidId(clubId) && isValidId(memberUid) && isOwner(memberUid) &&
+          isValidClubMemberRecord(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().joinedAt == request.time && (
+            incoming().role == 'member' ||
+            getAfter(/databases/$(database)/documents/clubs/$(clubId)).data.hostUid == request.auth.uid ||
+            get(/databases/$(database)/documents/clubs/$(clubId)).data.hostUid == request.auth.uid
+          );
+        allow update: if isValidId(clubId) && isValidId(memberUid) && isAdmin();
+        allow delete: if isValidId(clubId) && isValidId(memberUid) && (isOwner(memberUid) || isAdmin());
+      }
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(clubId) && (isClubMember(clubId) || isAdmin());
+        allow create: if isValidId(clubId) && isValidId(messageId) &&
+          isClubMember(clubId) &&
+          isValidClubMessage(incoming()) &&
+          incoming().senderId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update, delete: if isValidId(clubId) && isValidId(messageId) && isAdmin();
+      }
+    }
+
+    match /partnerVenues/{partnerId} {
+      allow get: if isValidId(partnerId) && isVerifiedUser() && (
+        existing().active == true || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (existing().active == true || isAdmin());
+      allow create: if isValidId(partnerId) && isAdmin() && isValidPartnerVenue(incoming()) &&
+        incoming().id == partnerId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(partnerId) && isAdmin() && isValidPartnerVenue(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(partnerId) && isAdmin();
+    }
+
+    match /referrals/{code} {
+      allow get: if isValidId(code) && isVerifiedUser();
+      allow list: if isAdmin() || (
+        isVerifiedUser() && (
+          existing().creatorUid == request.auth.uid ||
+          existing().redeemedByUid == request.auth.uid
+        )
+      );
+      allow create: if isValidId(code) && isVerifiedUser() && isValidReferralPass(incoming()) &&
+        incoming().code == code &&
+        incoming().creatorUid == request.auth.uid &&
+        incoming().status == 'available' &&
+        incoming().redeemedByUid == '' &&
+        incoming().redeemedByName == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(code) && isVerifiedUser() && isValidReferralPass(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().creatorUid == existing().creatorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().status == 'available' &&
+            incoming().status == 'redeemed' &&
+            incoming().redeemedByUid == request.auth.uid &&
+            existing().creatorUid != request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'redeemedByUid', 'redeemedByName', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(code) && (
+        isAdmin() || (isVerifiedUser() && existing().creatorUid == request.auth.uid)
+      );
+    }
+
+    match /connections/{pairId} {
+      allow get: if isValidId(pairId) && (
+        isAdmin() || (isVerifiedUser() && (existing().uidA == request.auth.uid || existing().uidB == request.auth.uid))
+      );
+      allow list: if isAdmin() || (
+        isVerifiedUser() && (existing().uidA == request.auth.uid || existing().uidB == request.auth.uid)
+      );
+      allow create: if isValidId(pairId) && isVerifiedUser() && isValidConnection(incoming()) &&
+        incoming().pairId == pairId &&
+        (incoming().uidA == request.auth.uid || incoming().uidB == request.auth.uid) &&
+        incoming().meetupsCompleted == 1 &&
+        incoming().permanentFriend == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(pairId) && isVerifiedUser() && isValidConnection(incoming()) &&
+        incoming().pairId == existing().pairId &&
+        incoming().uidA == existing().uidA &&
+        incoming().uidB == existing().uidB &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            (existing().uidA == request.auth.uid || existing().uidB == request.auth.uid) &&
+            incoming().meetupsCompleted == existing().meetupsCompleted + 1 &&
+            incoming().permanentFriend == (incoming().meetupsCompleted >= 3) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['meetupsCompleted', 'permanentFriend', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(pairId) && (
+        isAdmin() || (isVerifiedUser() && (existing().uidA == request.auth.uid || existing().uidB == request.auth.uid))
+      );
+
+      match /messages/{messageId} {
+        allow get, list: if isValidId(pairId) && (isConnectionParticipant(pairId) || isAdmin());
+        allow create: if isValidId(pairId) && isValidId(messageId) &&
+          isConnectionParticipant(pairId) &&
+          isValidConnectionMessage(incoming()) &&
+          incoming().senderId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update, delete: if isValidId(pairId) && isValidId(messageId) && isAdmin();
+      }
+    }
+
+    match /safetyReports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        isAdmin() || (isVerifiedUser() && existing().reporterUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && existing().reporterUid == request.auth.uid);
+      allow create: if isValidId(reportId) && isVerifiedUser() && isValidSafetyReport(incoming()) &&
+        incoming().reporterUid == request.auth.uid &&
+        incoming().status == 'Pending Human Review' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) && isAdmin() && isValidSafetyReport(incoming()) &&
+        incoming().reporterUid == existing().reporterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    match /appeals/{appealId} {
+      allow get: if isValidId(appealId) && (
+        isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow create: if isValidId(appealId) && isVerifiedUser() && isValidAccountAppeal(incoming()) &&
+        incoming().id == appealId &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'Pending Human Review' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(appealId) && isAdmin() && isValidAccountAppeal(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(appealId) && isAdmin();
+    }
+
+    match /waitlist/{entryId} {
+      allow create: if isValidId(entryId) && isValidWaitlistEntry(incoming()) &&
+        incoming().createdAt == request.time;
+      allow get, list, update, delete: if isAdmin();
+    }
+  }
+}

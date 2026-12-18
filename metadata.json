@@ -1,0 +1,6 @@
+{
+  "name": "KnoUs — Meet. Know. Connect.",
+  "description": "A verified 18+ real-life friendship platform connecting small groups of 5–6 adults around shared interests in public places.",
+  "requestFramePermissions": ["geolocation", "camera"],
+  "majorCapabilities": []
+}
