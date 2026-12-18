@@ -960,14 +960,25 @@ async function startServer() {
           payment_status?: string | null;
           subscription_id?: string | null;
           customer_email?: string | null;
+          product_cart?: Array<{product_id?: string}>;
           metadata?: {uid?: string; plan?: string};
           message?: string;
+        };
+
+        const inferPlanFromProducts = (cart?: Array<{product_id?: string}>): string => {
+          const pid = String(cart?.[0]?.product_id || '').trim();
+          if (!pid) return '';
+          if (pid === dodo.products.verification) return 'verification';
+          if (pid === dodo.products.monthly) return 'monthly';
+          if (pid === dodo.products.single) return 'single';
+          return '';
         };
 
         if (!response.ok) {
           if (cachedBySession && (!cachedBySession.uid || cachedBySession.uid === user.uid)) {
             res.json({
               mode: 'dodo_live',
+              dodoMode: dodo.mode,
               sessionId,
               paymentId: cachedBySession.paymentId,
               subscriptionId: cachedBySession.subscriptionId,
@@ -1042,7 +1053,122 @@ async function startServer() {
           subscriptionId,
           paymentStatus,
           succeeded: paymentStatus === 'succeeded' || paymentStatus === 'active',
-          plan: String(data.metadata?.plan || cachedBySession?.plan || ownerRecord?.plan || ''),
+          plan: String(
+            data.metadata?.plan ||
+              inferPlanFromProducts(data.product_cart) ||
+              cachedBySession?.plan ||
+              ownerRecord?.plan ||
+              ''
+          ),
+        });
+      } catch {
+        res.status(502).json({error: 'Unable to reach Dodo Payments service'});
+      }
+    }
+  );
+
+  // Dodo Payments: Verify Payment Directly by payment_id (used when return_url includes payment_id)
+  app.get(
+    '/api/dodo/payment/:paymentId',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const paymentId = String(req.params.paymentId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{4,128}$/.test(paymentId)) {
+        res.status(400).json({error: 'Invalid payment ID format'});
+        return;
+      }
+
+      const dodo = getDodoConfig();
+      if (!dodo.apiKey) {
+        res.json({
+          mode: 'config_required',
+          missingSecrets: dodo.missingSecrets,
+        });
+        return;
+      }
+
+      const user = req.firebaseUser!;
+      const cachedByPay = verifiedDodoWebhookEvents.get(`payment:${paymentId}`);
+
+      const inferPlanFromProducts = (cart?: Array<{product_id?: string}>): string => {
+        const pid = String(cart?.[0]?.product_id || '').trim();
+        if (!pid) return '';
+        if (pid === dodo.products.verification) return 'verification';
+        if (pid === dodo.products.monthly) return 'monthly';
+        if (pid === dodo.products.single) return 'single';
+        return '';
+      };
+
+      try {
+        const payRes = await fetch(
+          `${dodo.baseUrl}/payments/${encodeURIComponent(paymentId)}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${dodo.apiKey}`,
+            },
+          }
+        );
+
+        const payData = (await payRes.json()) as {
+          payment_id?: string;
+          status?: string | null;
+          subscription_id?: string | null;
+          checkout_session_id?: string | null;
+          customer?: {email?: string | null};
+          product_cart?: Array<{product_id?: string}>;
+          metadata?: {uid?: string; plan?: string};
+          message?: string;
+        };
+
+        if (!payRes.ok) {
+          if (cachedByPay && (!cachedByPay.uid || cachedByPay.uid === user.uid)) {
+            res.json({
+              mode: 'dodo_live',
+              dodoMode: dodo.mode,
+              paymentId,
+              sessionId: cachedByPay.sessionId,
+              subscriptionId: cachedByPay.subscriptionId,
+              paymentStatus: cachedByPay.paymentStatus,
+              succeeded: cachedByPay.paymentStatus === 'succeeded',
+              plan: cachedByPay.plan || '',
+            });
+            return;
+          }
+          res.status(502).json({error: payData.message || 'Could not retrieve Dodo payment status'});
+          return;
+        }
+
+        if (payData.metadata?.uid && payData.metadata.uid !== user.uid) {
+          res.status(403).json({error: 'Payment belongs to a different member'});
+          return;
+        }
+        if (
+          !payData.metadata?.uid &&
+          payData.customer?.email &&
+          payData.customer.email.toLowerCase() !== user.email.toLowerCase()
+        ) {
+          res.status(403).json({error: 'Payment email mismatch'});
+          return;
+        }
+
+        const paymentStatus = String(payData.status || cachedByPay?.paymentStatus || 'pending');
+        const resolvedPlan = String(
+          payData.metadata?.plan ||
+            inferPlanFromProducts(payData.product_cart) ||
+            cachedByPay?.plan ||
+            ''
+        );
+
+        res.json({
+          mode: 'dodo_live',
+          dodoMode: dodo.mode,
+          paymentId: String(payData.payment_id || paymentId),
+          sessionId: String(payData.checkout_session_id || cachedByPay?.sessionId || ''),
+          subscriptionId: String(payData.subscription_id || cachedByPay?.subscriptionId || ''),
+          paymentStatus,
+          succeeded: paymentStatus === 'succeeded' || paymentStatus === 'active',
+          plan: resolvedPlan,
         });
       } catch {
         res.status(502).json({error: 'Unable to reach Dodo Payments service'});

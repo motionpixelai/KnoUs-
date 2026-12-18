@@ -572,6 +572,7 @@ service cloud.firestore {
               'verificationSessionId', 'livenessChecked',
               'reliabilityScore', 'meetupsAttended', 'noShowCount', 'isCityHost', 'referredByCode',
               'membershipPlan', 'nextBillingDate', 'membershipCancelled',
+              'dodoSubscriptionId', 'dodoLastSessionId',
               'blockedMemberIds', 'updatedAt'
             ])
           )

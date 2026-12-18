@@ -14,8 +14,45 @@ import {auth} from './firebase';
 import {fetchUserAccount} from './services/knousFirestore';
 import {AppView, OnboardingStep, PaymentReceipt, UserProfile} from './types/knous';
 
+function captureInitialViewAndDodoReturn(): AppView {
+  if (typeof window === 'undefined') return 'website';
+  const params = new URLSearchParams(window.location.search);
+  const dodoCb = params.get('dodo_checkout');
+  const paymentId = params.get('payment_id') || '';
+  const sessionId = params.get('session_id') || params.get('checkout_session_id') || '';
+  const subscriptionId = params.get('subscription_id') || '';
+  const plan = params.get('plan') || '';
+  const status = params.get('status') || '';
+  const verificationSessionId = params.get('verificationSessionId') || '';
+
+  if (dodoCb === '1' || paymentId || (sessionId && plan)) {
+    try {
+      localStorage.setItem(
+        'knous_pending_dodo_return',
+        JSON.stringify({
+          plan,
+          sessionId,
+          paymentId,
+          subscriptionId,
+          status,
+          capturedAt: Date.now(),
+        })
+      );
+    } catch {
+      // Ignore storage error
+    }
+    return 'member';
+  }
+
+  if (verificationSessionId) {
+    return 'member';
+  }
+
+  return 'website';
+}
+
 export default function App() {
-  const [activeView, setActiveView] = useState<AppView>('website');
+  const [activeView, setActiveView] = useState<AppView>(() => captureInitialViewAndDodoReturn());
   const [onboardingStep, setOnboardingStep] = useState<OnboardingStep>('welcome');
 
   const [authReady, setAuthReady] = useState(false);
