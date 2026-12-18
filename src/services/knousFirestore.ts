@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -2225,4 +2226,768 @@ export async function sendTransactionalEmail(
   }
   return json;
 }
+
+export interface AdminUserRecord {
+  uid: string;
+  email: string;
+  firstName: string;
+  dob: string;
+  city: string;
+  verified: boolean;
+  verificationPaid: boolean;
+  membershipPlan: 'free_first' | 'single' | 'monthly';
+  membershipCancelled: boolean;
+  dodoSubscriptionId: string;
+  dodoLastSessionId: string;
+  reliabilityScore: number;
+  meetupsAttended: number;
+  noShowCount: number;
+  isCityHost: boolean;
+  accountStatus: 'active' | 'restricted' | 'banned';
+  activeGroupId: string;
+  createdAt: string;
+}
+
+export interface AdminPaymentRecord {
+  id: string;
+  uid: string;
+  email: string;
+  firstName: string;
+  dateLabel: string;
+  label: string;
+  amount: string;
+  amountNum: number;
+  planType: 'verification' | 'single' | 'monthly' | 'complimentary' | 'other';
+  status: PaymentReceipt['status'];
+  note: string;
+  createdAtMs: number;
+}
+
+export interface AdminGroupRecord {
+  id: string;
+  title: string;
+  city: string;
+  groupMode: 'mixed' | 'women_only';
+  venueType: string;
+  venueName: string;
+  meetupDay: string;
+  meetupTime: string;
+  memberCount: number;
+  status: 'active' | 'expired' | 'completed';
+  createdBy: string;
+  expiresAtMs: number;
+  createdAt: string;
+}
+
+export interface AdminWaitlistEntry {
+  id: string;
+  email: string;
+  city: string;
+  createdAt: string;
+}
+
+export interface MasterAdminSnapshot {
+  users: AdminUserRecord[];
+  memberDirectory: MemberPublicProfile[];
+  payments: AdminPaymentRecord[];
+  groups: AdminGroupRecord[];
+  clubs: TopicClub[];
+  partnerVenues: PartnerVenue[];
+  reports: SafetyReport[];
+  appeals: AccountAppeal[];
+  waitlist: AdminWaitlistEntry[];
+  cityBreakdown: {city: string; members: number; waitlist: number}[];
+  metrics: {
+    totalRevenueUsd: number;
+    verificationCount: number;
+    verificationRevenueUsd: number;
+    singlePassCount: number;
+    singlePassRevenueUsd: number;
+    monthlyCount: number;
+    monthlyRevenueUsd: number;
+    activeMonthlySubscribers: number;
+    cancelledSubscribers: number;
+    totalUsers: number;
+    verifiedUsers: number;
+    activeUsers: number;
+    restrictedUsers: number;
+    bannedUsers: number;
+    totalGroups: number;
+    activeGroups: number;
+    completedGroups: number;
+    totalClubs: number;
+    pendingReports: number;
+    pendingAppeals: number;
+    waitlistCount: number;
+  };
+}
+
+function classifyPaymentReceipt(
+  label: string,
+  amountStr: string,
+  status: string
+): {planType: AdminPaymentRecord['planType']; amountNum: number} {
+  const numeric = Number(amountStr.replace(/[^0-9.]/g, '')) || 0;
+  const lower = label.toLowerCase();
+  if (status === 'Complimentary' || numeric === 0) {
+    return {planType: 'complimentary', amountNum: 0};
+  }
+  if (lower.includes('verification') || Math.abs(numeric - 2.99) < 0.05) {
+    return {planType: 'verification', amountNum: numeric};
+  }
+  if (lower.includes('monthly') || Math.abs(numeric - 14.99) < 0.05) {
+    return {planType: 'monthly', amountNum: numeric};
+  }
+  if (lower.includes('single') || Math.abs(numeric - 3.99) < 0.05) {
+    return {planType: 'single', amountNum: numeric};
+  }
+  return {planType: 'other', amountNum: numeric};
+}
+
+export async function fetchMasterAdminData(): Promise<MasterAdminSnapshot> {
+  try {
+    const [
+      usersSnap,
+      memSnap,
+      grpSnap,
+      clubsSnap,
+      perksSnap,
+      repSnap,
+      aplSnap,
+      waitSnap,
+    ] = await Promise.all([
+      getDocs(query(collection(db, 'users'), limit(150))),
+      getDocs(query(collection(db, 'memberProfiles'), limit(150))),
+      getDocs(query(collection(db, 'groups'), limit(100))),
+      getDocs(query(collection(db, 'clubs'), limit(100))),
+      getDocs(query(collection(db, 'partnerVenues'), limit(100))),
+      getDocs(query(collection(db, 'safetyReports'), orderBy('createdAt', 'desc'), limit(100))),
+      getDocs(query(collection(db, 'appeals'), orderBy('createdAt', 'desc'), limit(60))),
+      getDocs(query(collection(db, 'waitlist'), orderBy('createdAt', 'desc'), limit(200))),
+    ]);
+
+    const users: AdminUserRecord[] = usersSnap.docs.map((d) => {
+      const data = d.data();
+      const ts =
+        data.createdAt instanceof Timestamp ? data.createdAt.toDate().toLocaleDateString() : 'Recent';
+      return {
+        uid: d.id,
+        email: String(data.email || ''),
+        firstName: String(data.firstName || 'Member'),
+        dob: String(data.dob || ''),
+        city: String(data.city || 'Austin, Texas'),
+        verified: Boolean(data.verified),
+        verificationPaid: Boolean(data.verificationPaid),
+        membershipPlan:
+          data.membershipPlan === 'monthly' || data.membershipPlan === 'single'
+            ? data.membershipPlan
+            : 'free_first',
+        membershipCancelled: Boolean(data.membershipCancelled),
+        dodoSubscriptionId: String(data.dodoSubscriptionId || ''),
+        dodoLastSessionId: String(data.dodoLastSessionId || ''),
+        reliabilityScore:
+          typeof data.reliabilityScore === 'number' ? data.reliabilityScore : 100,
+        meetupsAttended:
+          typeof data.meetupsAttended === 'number' ? data.meetupsAttended : 0,
+        noShowCount: typeof data.noShowCount === 'number' ? data.noShowCount : 0,
+        isCityHost: Boolean(data.isCityHost),
+        accountStatus:
+          data.accountStatus === 'restricted' || data.accountStatus === 'banned'
+            ? data.accountStatus
+            : 'active',
+        activeGroupId: String(data.activeGroupId || ''),
+        createdAt: ts,
+      };
+    });
+
+    const userMap = new Map<string, AdminUserRecord>();
+    users.forEach((u) => userMap.set(u.uid, u));
+
+    // Fetch live receipts across all registered users in parallel
+    const receiptSnaps = await Promise.all(
+      users.map(async (u) => {
+        try {
+          const snap = await getDocs(
+            query(collection(db, 'users', u.uid, 'receipts'), limit(25))
+          );
+          return {user: u, docs: snap.docs};
+        } catch {
+          return {user: u, docs: []};
+        }
+      })
+    );
+
+    const payments: AdminPaymentRecord[] = [];
+    receiptSnaps.forEach(({user, docs}) => {
+      docs.forEach((d) => {
+        const data = d.data();
+        const label = String(data.label || 'KnoUs Pass');
+        const amount = String(data.amount || '$0.00');
+        const status = (data.status || 'Paid') as PaymentReceipt['status'];
+        const {planType, amountNum} = classifyPaymentReceipt(label, amount, status);
+        const createdAtMs =
+          data.createdAt instanceof Timestamp ? data.createdAt.toMillis() : Date.now();
+        payments.push({
+          id: d.id,
+          uid: user.uid,
+          email: user.email,
+          firstName: user.firstName,
+          dateLabel: String(data.dateLabel || 'Recent'),
+          label,
+          amount,
+          amountNum,
+          planType,
+          status,
+          note: String(data.note || ''),
+          createdAtMs,
+        });
+      });
+    });
+    payments.sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+    const memberDirectory: MemberPublicProfile[] = memSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        uid: d.id,
+        firstName: String(data.firstName || 'Member'),
+        ageBracket: String(data.ageBracket || '25–34'),
+        approxAge: Number(data.approxAge || 28),
+        gender: String(data.gender || 'Prefer not to say'),
+        city: String(data.city || 'Austin, Texas'),
+        areaLabel: String(data.areaLabel || ''),
+        approxLat: Number(data.approxLat || 30.27),
+        approxLng: Number(data.approxLng || -97.74),
+        language: String(data.language || 'English'),
+        avatarUrl: String(data.avatarUrl || ''),
+        interests: Array.isArray(data.interests) ? (data.interests as string[]) : [],
+        vibeTags: Array.isArray(data.vibeTags) ? (data.vibeTags as string[]) : [],
+        groupMode: data.groupMode === 'women_only' ? 'women_only' : 'mixed',
+        verified: Boolean(data.verified),
+        reliabilityScore:
+          typeof data.reliabilityScore === 'number' ? data.reliabilityScore : 100,
+        meetupsAttended:
+          typeof data.meetupsAttended === 'number' ? data.meetupsAttended : 0,
+        noShowCount: typeof data.noShowCount === 'number' ? data.noShowCount : 0,
+        isCityHost: Boolean(data.isCityHost),
+        accountStatus:
+          data.accountStatus === 'restricted' || data.accountStatus === 'banned'
+            ? data.accountStatus
+            : 'active',
+        activeGroupId: String(data.activeGroupId || ''),
+        isSeeded: Boolean(data.isSeeded),
+      };
+    });
+
+    const groups: AdminGroupRecord[] = grpSnap.docs.map((d) => {
+      const data = d.data();
+      const ts =
+        data.createdAt instanceof Timestamp ? data.createdAt.toDate().toLocaleString() : 'Recent';
+      return {
+        id: d.id,
+        title: String(data.title || 'Social Group'),
+        city: String(data.city || 'Austin, Texas'),
+        groupMode: data.groupMode === 'women_only' ? 'women_only' : 'mixed',
+        venueType: String(data.venueType || 'Cafe'),
+        venueName: String(data.venueName || 'Public Venue'),
+        meetupDay: String(data.meetupDay || 'Saturday'),
+        meetupTime: String(data.meetupTime || '10:30 AM'),
+        memberCount: Number(data.memberCount || 1),
+        status:
+          data.status === 'completed' || data.status === 'expired' ? data.status : 'active',
+        createdBy: String(data.createdBy || ''),
+        expiresAtMs: Number(data.expiresAtMs || 0),
+        createdAt: ts,
+      };
+    });
+
+    const clubs: TopicClub[] = clubsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        title: String(data.title || 'Club'),
+        topic: String(data.topic || 'General'),
+        description: String(data.description || ''),
+        city: String(data.city || 'Austin, Texas'),
+        scheduleLabel: String(data.scheduleLabel || ''),
+        groupMode: data.groupMode === 'women_only' ? 'women_only' : 'mixed',
+        weekNumber: Number(data.weekNumber || 1),
+        totalWeeks: 4,
+        memberCount: Number(data.memberCount || 1),
+        hostUid: String(data.hostUid || ''),
+        hostName: String(data.hostName || 'Host'),
+        status: data.status === 'completed' ? 'completed' : 'active',
+        isSeeded: Boolean(data.isSeeded),
+      };
+    });
+
+    const partnerVenues: PartnerVenue[] = perksSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: d.id,
+        name: String(data.name || ''),
+        category: String(data.category || 'Cafe'),
+        city: String(data.city || 'Austin, Texas'),
+        areaHint: String(data.areaHint || ''),
+        perkTitle: String(data.perkTitle || ''),
+        perkDetails: String(data.perkDetails || ''),
+        passCodePrefix: String(data.passCodePrefix || 'KNOUS-PERK'),
+        mapUrl: String(data.mapUrl || ''),
+        active: Boolean(data.active),
+      };
+    });
+
+    const reports: SafetyReport[] = repSnap.docs.map((d) => {
+      const data = d.data();
+      const ts =
+        data.createdAt instanceof Timestamp ? data.createdAt.toDate().toLocaleString() : 'Recent';
+      return {
+        id: d.id,
+        reporterUid: String(data.reporterUid || ''),
+        reportedUid: String(data.reportedUid || ''),
+        reportedMember: String(data.reportedMember || 'Member'),
+        category: String(data.category || 'Misconduct'),
+        severity: data.severity === 'Medium' ? 'Medium' : 'High',
+        status: data.status || 'Pending Human Review',
+        summary: String(data.summary || ''),
+        createdAt: ts,
+      };
+    });
+
+    const appeals: AccountAppeal[] = aplSnap.docs.map((d) => {
+      const data = d.data();
+      const ts =
+        data.createdAt instanceof Timestamp ? data.createdAt.toDate().toLocaleString() : 'Recent';
+      return {
+        id: d.id,
+        uid: String(data.uid || ''),
+        email: String(data.email || ''),
+        firstName: String(data.firstName || 'Member'),
+        message: String(data.message || ''),
+        status: data.status || 'Pending Human Review',
+        createdAt: ts,
+      };
+    });
+
+    const waitlist: AdminWaitlistEntry[] = waitSnap.docs.map((d) => {
+      const data = d.data();
+      const ts =
+        data.createdAt instanceof Timestamp ? data.createdAt.toDate().toLocaleString() : 'Recent';
+      return {
+        id: d.id,
+        email: String(data.email || ''),
+        city: String(data.city || 'Austin, Texas'),
+        createdAt: ts,
+      };
+    });
+
+    const cityCounts = new Map<string, {members: number; waitlist: number}>();
+    memberDirectory.forEach((m) => {
+      const c = String(m.city || 'Austin, Texas');
+      const cur = cityCounts.get(c) || {members: 0, waitlist: 0};
+      cur.members += 1;
+      cityCounts.set(c, cur);
+    });
+    waitlist.forEach((w) => {
+      const c = String(w.city || 'Austin, Texas');
+      const cur = cityCounts.get(c) || {members: 0, waitlist: 0};
+      cur.waitlist += 1;
+      cityCounts.set(c, cur);
+    });
+    const cityBreakdown = Array.from(cityCounts.entries())
+      .map(([city, counts]) => ({city, ...counts}))
+      .sort((a, b) => b.members + b.waitlist - (a.members + a.waitlist));
+
+    const verPayments = payments.filter((p) => p.planType === 'verification');
+    const singlePayments = payments.filter((p) => p.planType === 'single');
+    const monthlyPayments = payments.filter((p) => p.planType === 'monthly');
+
+    const totalRevenueUsd = payments.reduce((acc, p) => acc + p.amountNum, 0);
+    const verificationRevenueUsd = verPayments.reduce((acc, p) => acc + p.amountNum, 0);
+    const singlePassRevenueUsd = singlePayments.reduce((acc, p) => acc + p.amountNum, 0);
+    const monthlyRevenueUsd = monthlyPayments.reduce((acc, p) => acc + p.amountNum, 0);
+
+    return {
+      users,
+      memberDirectory,
+      payments,
+      groups,
+      clubs,
+      partnerVenues,
+      reports,
+      appeals,
+      waitlist,
+      cityBreakdown,
+      metrics: {
+        totalRevenueUsd,
+        verificationCount: verPayments.length,
+        verificationRevenueUsd,
+        singlePassCount: singlePayments.length,
+        singlePassRevenueUsd,
+        monthlyCount: monthlyPayments.length,
+        monthlyRevenueUsd,
+        activeMonthlySubscribers: users.filter(
+          (u) => u.membershipPlan === 'monthly' && !u.membershipCancelled
+        ).length,
+        cancelledSubscribers: users.filter((u) => u.membershipCancelled).length,
+        totalUsers: users.length,
+        verifiedUsers: users.filter((u) => u.verified).length,
+        activeUsers: users.filter((u) => u.accountStatus === 'active').length,
+        restrictedUsers: users.filter((u) => u.accountStatus === 'restricted').length,
+        bannedUsers: users.filter((u) => u.accountStatus === 'banned').length,
+        totalGroups: groups.length,
+        activeGroups: groups.filter((g) => g.status === 'active').length,
+        completedGroups: groups.filter((g) => g.status === 'completed').length,
+        totalClubs: clubs.length,
+        pendingReports: reports.filter(
+          (r) => r.status === 'Pending Human Review' || r.status === 'Temporary Hold'
+        ).length,
+        pendingAppeals: appeals.filter((a) => a.status === 'Pending Human Review').length,
+        waitlistCount: waitlist.length,
+      },
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'master-admin-dashboard');
+  }
+}
+
+export async function fetchGroupMembersForAdmin(groupId: string): Promise<
+  {
+    uid: string;
+    firstName: string;
+    status: string;
+    meetupCheckIn: string;
+    verified: boolean;
+  }[]
+> {
+  try {
+    const snap = await getDocs(query(collection(db, 'groups', groupId, 'members'), limit(20)));
+    return snap.docs.map((d) => {
+      const data = d.data();
+      return {
+        uid: d.id,
+        firstName: String(data.firstName || 'Member'),
+        status: String(data.status || 'active'),
+        meetupCheckIn: String(data.meetupCheckIn || 'none'),
+        verified: Boolean(data.verified),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `groups/${groupId}/members`);
+  }
+}
+
+export async function adminUpdateUserAccountStatus(
+  uid: string,
+  status: 'active' | 'restricted' | 'banned'
+): Promise<void> {
+  try {
+    const usrSnap = await getDoc(doc(db, 'users', uid));
+    if (usrSnap.exists()) {
+      await updateDoc(doc(db, 'users', uid), {
+        accountStatus: status,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const pubSnap = await getDoc(doc(db, 'memberProfiles', uid));
+    if (pubSnap.exists()) {
+      await updateDoc(doc(db, 'memberProfiles', uid), {
+        accountStatus: status,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function adminSetUserVerified(uid: string, verified: boolean): Promise<void> {
+  try {
+    const usrSnap = await getDoc(doc(db, 'users', uid));
+    if (usrSnap.exists()) {
+      await updateDoc(doc(db, 'users', uid), {
+        verified,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const pubSnap = await getDoc(doc(db, 'memberProfiles', uid));
+    if (pubSnap.exists()) {
+      await updateDoc(doc(db, 'memberProfiles', uid), {
+        verified,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function adminAdjustUserReliability(
+  uid: string,
+  nextScore: number
+): Promise<void> {
+  const clamped = Math.max(0, Math.min(100, Math.round(nextScore)));
+  try {
+    const usrSnap = await getDoc(doc(db, 'users', uid));
+    if (usrSnap.exists()) {
+      await updateDoc(doc(db, 'users', uid), {
+        reliabilityScore: clamped,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const pubSnap = await getDoc(doc(db, 'memberProfiles', uid));
+    if (pubSnap.exists()) {
+      await updateDoc(doc(db, 'memberProfiles', uid), {
+        reliabilityScore: clamped,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function adminDeleteUserAccount(uid: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'users', uid));
+    await deleteDoc(doc(db, 'memberProfiles', uid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}`);
+  }
+}
+
+export async function adminCancelUserSubscription(params: {
+  uid: string;
+  dodoSubscriptionId?: string;
+  recipientEmail?: string;
+  firstName?: string;
+  sendEmail?: boolean;
+}): Promise<{dodoCancelled: boolean; emailSent: boolean}> {
+  let dodoCancelled = false;
+  let emailSent = false;
+
+  if (params.dodoSubscriptionId) {
+    const headers = await getBearerAuthHeaders();
+    const res = await fetch('/api/admin/dodo/subscriptions/cancel', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({subscriptionId: params.dodoSubscriptionId}),
+    });
+    const json = await res.json();
+    if (!res.ok) {
+      throw new Error(json.error || 'Could not cancel Dodo subscription.');
+    }
+    dodoCancelled = json.mode === 'dodo_live';
+  }
+
+  try {
+    const usrSnap = await getDoc(doc(db, 'users', params.uid));
+    if (usrSnap.exists()) {
+      await updateDoc(doc(db, 'users', params.uid), {
+        membershipCancelled: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    await createBillingReceipt(params.uid, {
+      id: `rcpt-admin-cancel-${Date.now()}`,
+      dateLabel: new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      }),
+      label: 'Subscription Cancelled by Admin',
+      amount: '$0.00',
+      status: 'Cancelled',
+      note: params.dodoSubscriptionId
+        ? `Cancelled Dodo Subscription ${params.dodoSubscriptionId}`
+        : 'Cancelled by KnoUs Administration',
+    });
+
+    await createUserNotification(
+      params.uid,
+      'Subscription Cancelled by Admin',
+      'Your KnoUs membership subscription has been cancelled by KnoUs administration.',
+      'safety'
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `users/${params.uid}`);
+  }
+
+  if (params.sendEmail && params.recipientEmail) {
+    try {
+      const headers = await getBearerAuthHeaders();
+      const mailRes = await fetch('/api/admin/email/send', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          recipientEmail: params.recipientEmail,
+          template: 'subscription_cancelled',
+          firstName: params.firstName || 'Member',
+        }),
+      });
+      const mailJson = await mailRes.json();
+      emailSent = mailRes.ok && mailJson.mode === 'resend_live';
+    } catch {
+      emailSent = false;
+    }
+  }
+
+  return {dodoCancelled, emailSent};
+}
+
+export async function adminSendEmailToUser(params: {
+  uid?: string;
+  recipientEmail: string;
+  firstName?: string;
+  template: 'final_warning' | 'subscription_cancelled' | 'custom_admin_notice';
+  reason?: string;
+  customSubject?: string;
+  customMessage?: string;
+}): Promise<{mode: 'resend_live' | 'config_required'; recipient?: string; missingSecrets?: string[]}> {
+  const headers = await getBearerAuthHeaders();
+  const res = await fetch('/api/admin/email/send', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      recipientEmail: params.recipientEmail,
+      firstName: params.firstName || 'Member',
+      template: params.template,
+      reason: params.reason || '',
+      customSubject: params.customSubject || '',
+      customMessage: params.customMessage || '',
+    }),
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error || 'Could not send email via Resend.');
+  }
+
+  if (params.uid) {
+    const title =
+      params.template === 'final_warning'
+        ? 'Final Warning (Last Chance)'
+        : params.template === 'subscription_cancelled'
+        ? 'Subscription Cancelled'
+        : params.customSubject || 'Notice from KnoUs Administration';
+    const bodyText =
+      params.template === 'final_warning'
+        ? 'Final Warning: If another violation or complaint occurs, your subscription will be cancelled and your account will be permanently banned.'
+        : params.customMessage || 'Please check your email inbox for an important notice from KnoUs.';
+    await createUserNotification(params.uid, title, bodyText, 'safety').catch(() => {});
+  }
+
+  return json;
+}
+
+export async function adminUpdateGroupStatus(
+  groupId: string,
+  status: 'active' | 'expired' | 'completed'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'groups', groupId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `groups/${groupId}`);
+  }
+}
+
+export async function adminRemoveMemberFromGroup(
+  groupId: string,
+  memberUid: string
+): Promise<void> {
+  try {
+    const grpSnap = await getDoc(doc(db, 'groups', groupId));
+    const currentCount = grpSnap.exists() ? Number(grpSnap.data().memberCount || 1) : 1;
+    await deleteDoc(doc(db, 'groups', groupId, 'members', memberUid));
+    if (grpSnap.exists()) {
+      await updateDoc(doc(db, 'groups', groupId), {
+        memberCount: Math.max(1, currentCount - 1),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const usrSnap = await getDoc(doc(db, 'users', memberUid));
+    if (usrSnap.exists() && usrSnap.data().activeGroupId === groupId) {
+      await updateDoc(doc(db, 'users', memberUid), {
+        activeGroupId: '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+    const pubSnap = await getDoc(doc(db, 'memberProfiles', memberUid));
+    if (pubSnap.exists() && pubSnap.data().activeGroupId === groupId) {
+      await updateDoc(doc(db, 'memberProfiles', memberUid), {
+        activeGroupId: '',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `groups/${groupId}/members/${memberUid}`);
+  }
+}
+
+export async function adminDeleteGroup(groupId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'groups', groupId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `groups/${groupId}`);
+  }
+}
+
+export async function adminUpdateClubStatus(
+  clubId: string,
+  status: 'active' | 'completed'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'clubs', clubId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `clubs/${clubId}`);
+  }
+}
+
+export async function adminDeleteClub(clubId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'clubs', clubId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `clubs/${clubId}`);
+  }
+}
+
+export async function adminDeletePartnerVenue(partnerId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'partnerVenues', partnerId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `partnerVenues/${partnerId}`);
+  }
+}
+
+export async function adminDeleteSafetyReport(reportId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'safetyReports', reportId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `safetyReports/${reportId}`);
+  }
+}
+
+export async function adminSendBroadcastNotification(params: {
+  targetUids: string[];
+  title: string;
+  body: string;
+  category: UserNotification['category'];
+}): Promise<number> {
+  let sent = 0;
+  for (const uid of params.targetUids) {
+    try {
+      await createUserNotification(uid, params.title, params.body, params.category);
+      sent += 1;
+    } catch {
+      // Skip invalid uid
+    }
+  }
+  return sent;
+}
+
 

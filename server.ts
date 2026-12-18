@@ -205,6 +205,21 @@ async function requireFirebaseAuth(
   }
 }
 
+const ADMIN_EMAILS = ['knous074@gmail.com', 'kudleadgo@gmail.com'];
+
+function requireAdminUser(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  const email = (req.firebaseUser?.email || '').toLowerCase().trim();
+  if (!req.firebaseUser?.emailVerified || !ADMIN_EMAILS.includes(email)) {
+    res.status(403).json({error: 'Administrator access required'});
+    return;
+  }
+  next();
+}
+
 // Didit Webhook canonical JSON helper & in-memory verified webhook status cache
 const verifiedDiditWebhookStatuses = new Map<
   string,
@@ -514,6 +529,39 @@ function buildEmailContent(
         subject: `KnoUs Payment Receipt: ${planLabel} (${amountLabel})`,
         text: `Hi ${firstName}, your Dodo Payments transaction for ${planLabel} (${amountLabel}) succeeded. Reference: ${paymentRef || 'Verified'}.`,
         html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs Payment Receipt</p><h2 style="margin:8px 0 12px;">Payment Confirmed (${amountLabel})</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Plan: <strong>${planLabel}</strong><br/>Reference: ${paymentRef || 'Dodo Verified'}</p><p style="color:#a1a1aa;font-size:12px;margin-top:16px;">Your membership access is active in your KnoUs account.</p></div>`,
+      };
+    }
+    case 'final_warning': {
+      const reasonText = escapeHtml(
+        String(payload.reason || 'A Trust & Safety complaint was logged against your account.').slice(
+          0,
+          300
+        )
+      );
+      return {
+        subject: 'Final Warning (Last Chance): KnoUs Safety & Conduct Notice',
+        text: `Hi ${firstName}, we received a safety/conduct complaint regarding your KnoUs account (${reasonText}). This is your final warning (last chance): if this happens again, your subscription will be cancelled and your account will be permanently banned.`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;border:1px solid #ef4444;"><p style="color:#fca5a5;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs Trust &amp; Safety · Final Warning</p><h2 style="margin:8px 0 12px;color:#ffffff;">Final Warning — This Is Your Last Chance</h2><p style="color:#e4e4e7;font-size:14px;line-height:1.6;">Hi ${firstName}, our moderation team reviewed a complaint related to your account:</p><p style="background:#1c1917;padding:12px;border-radius:10px;color:#fecaca;font-size:13px;line-height:1.5;">${reasonText}</p><p style="color:#fca5a5;font-size:14px;font-weight:600;line-height:1.6;">If another violation or complaint occurs, your KnoUs subscription will be cancelled immediately and your account will be permanently banned. Please treat this as your last chance.</p><p style="color:#a1a1aa;font-size:12px;margin-top:16px;">Need to clarify? Reply or contact knous074@gmail.com.</p></div>`,
+      };
+    }
+    case 'subscription_cancelled': {
+      return {
+        subject: 'KnoUs Subscription Cancelled by Administration',
+        text: `Hi ${firstName}, your KnoUs Social Membership subscription has been cancelled by KnoUs administration. For questions, contact knous074@gmail.com.`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs Billing Notice</p><h2 style="margin:8px 0 12px;">Subscription Cancelled</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Hi ${firstName}, your KnoUs membership subscription has been cancelled by administration and will not auto-renew.</p><p style="color:#a1a1aa;font-size:12px;margin-top:16px;">Questions? Contact knous074@gmail.com or +91 9826348566.</p></div>`,
+      };
+    }
+    case 'custom_admin_notice': {
+      const customSubject = escapeHtml(
+        String(payload.customSubject || 'Important Notice from KnoUs Administration').slice(0, 140)
+      );
+      const customMessage = escapeHtml(
+        String(payload.customMessage || '').slice(0, 2000)
+      ).replace(/\n/g, '<br/>');
+      return {
+        subject: customSubject,
+        text: `Hi ${firstName},\n\n${String(payload.customMessage || '').slice(0, 2000)}\n\n— KnoUs Administration (knous074@gmail.com)`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs Administration</p><h2 style="margin:8px 0 12px;">${customSubject}</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Hi ${firstName},</p><p style="color:#e4e4e7;font-size:14px;line-height:1.6;">${customMessage}</p><p style="color:#a1a1aa;font-size:12px;margin-top:20px;">KnoUs Team · knous074@gmail.com</p></div>`,
       };
     }
     default:
@@ -1200,6 +1248,146 @@ async function startServer() {
           mode: 'resend_live',
           emailId: String(data.id || ''),
           recipient: user.email,
+        });
+      } catch {
+        res.status(502).json({error: 'Unable to reach Resend email API'});
+      }
+    }
+  );
+
+  // Admin: 1-Click Cancel User Dodo Subscription
+  app.post(
+    '/api/admin/dodo/subscriptions/cancel',
+    requireFirebaseAuth,
+    requireAdminUser,
+    async (req: AuthenticatedRequest, res) => {
+      const subscriptionId = String(
+        (req.body as {subscriptionId?: string})?.subscriptionId || ''
+      ).trim();
+
+      if (!subscriptionId) {
+        res.json({mode: 'firestore_only', cancelled: true});
+        return;
+      }
+
+      if (!/^[a-zA-Z0-9_-]{4,128}$/.test(subscriptionId)) {
+        res.status(400).json({error: 'Invalid subscription ID format'});
+        return;
+      }
+
+      const dodo = getDodoConfig();
+      if (!dodo.apiKey) {
+        res.json({mode: 'firestore_only', cancelled: true, missingSecrets: dodo.missingSecrets});
+        return;
+      }
+
+      try {
+        const patchRes = await fetch(
+          `${dodo.baseUrl}/subscriptions/${encodeURIComponent(subscriptionId)}`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${dodo.apiKey}`,
+            },
+            body: JSON.stringify({
+              cancel_at_next_billing_date: true,
+            }),
+          }
+        );
+        const patchJson = (await patchRes.json()) as {
+          status?: string;
+          cancel_at_next_billing_date?: boolean;
+          message?: string;
+        };
+        if (!patchRes.ok) {
+          res.status(502).json({
+            error: patchJson.message || 'Could not cancel subscription in Dodo Payments',
+          });
+          return;
+        }
+        res.json({
+          mode: 'dodo_live',
+          cancelled: true,
+          subscriptionId,
+          status: String(patchJson.status || 'cancelled'),
+        });
+      } catch {
+        res.status(502).json({error: 'Unable to reach Dodo Payments service'});
+      }
+    }
+  );
+
+  // Admin: 1-Click Send Warning / Cancellation / Custom Email via Resend
+  app.post(
+    '/api/admin/email/send',
+    requireFirebaseAuth,
+    requireAdminUser,
+    async (req: AuthenticatedRequest, res) => {
+      const apiKey = (process.env.RESEND_API_KEY || '').trim();
+      if (!apiKey) {
+        res.json({
+          mode: 'config_required',
+          missingSecrets: ['RESEND_API_KEY'],
+        });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        recipientEmail?: string;
+        template?: string;
+        firstName?: string;
+        reason?: string;
+        customSubject?: string;
+        customMessage?: string;
+      };
+
+      const recipientEmail = String(body.recipientEmail || '').trim().slice(0, 160);
+      if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(recipientEmail)) {
+        res.status(400).json({error: 'Valid recipient email address is required'});
+        return;
+      }
+
+      const allowedTemplates = ['final_warning', 'subscription_cancelled', 'custom_admin_notice'];
+      const template = allowedTemplates.includes(String(body.template || ''))
+        ? String(body.template)
+        : 'final_warning';
+
+      const fromEmail =
+        (process.env.RESEND_FROM_EMAIL || '').trim() || 'KnoUs <onboarding@resend.dev>';
+      const content = buildEmailContent(template, recipientEmail, {
+        firstName: body.firstName || 'Member',
+        reason: body.reason || '',
+        customSubject: body.customSubject || '',
+        customMessage: body.customMessage || '',
+      });
+
+      try {
+        const response = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify({
+            from: fromEmail,
+            to: [recipientEmail],
+            subject: content.subject,
+            html: content.html,
+            text: content.text,
+          }),
+        });
+
+        const data = (await response.json()) as {id?: string; message?: string};
+        if (!response.ok) {
+          res.status(502).json({error: data.message || 'Resend email delivery failed'});
+          return;
+        }
+
+        res.json({
+          mode: 'resend_live',
+          emailId: String(data.id || ''),
+          recipient: recipientEmail,
         });
       } catch {
         res.status(502).json({error: 'Unable to reach Resend email API'});
