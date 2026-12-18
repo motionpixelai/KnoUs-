@@ -1,9 +1,39 @@
 import 'dotenv/config';
+import {GoogleGenAI} from '@google/genai';
 import crypto from 'crypto';
 import express, {NextFunction, Request, Response} from 'express';
 import fs from 'fs';
 import path from 'path';
 import {fileURLToPath} from 'url';
+
+const geminiApiKey = (process.env.GEMINI_API_KEY || '').trim();
+const geminiClient = geminiApiKey
+  ? new GoogleGenAI({
+      apiKey: geminiApiKey,
+      httpOptions: {headers: {'User-Agent': 'aistudio-build'}},
+    })
+  : null;
+
+const KNOUS_ASSISTANT_SYSTEM_PROMPT = `You are KnoUs AI Assistant, the friendly 24/7 concierge for KnoUs ("Meet. Know. Connect.").
+Facts about KnoUs you must follow accurately:
+- KnoUs is an 18+ Government ID-verified real-life friendship platform connecting small 5–6 person groups around shared hobbies in public places (cafes, parks, libraries, community halls). Launching in Austin, Texas and global cities.
+- Strictly NON-DATING: platonic friendships only, public places only for first meetups, never private homes/hotel rooms. KnoUs does not book tables or reserve restaurants.
+- Pricing:
+  • $2.99 USD one-time non-refundable Identity & Safety Verification fee (powered by Didit ID + live selfie check).
+  • Your 1st verified group meetup is FREE ($0.00).
+  • After that: $3.99 USD Single Meetup Pass OR $14.99 USD/month Unlimited Monthly Membership (cancel anytime).
+- Core features:
+  • 48-hour group chat rooms with Icebreaker Cards & OpenStreetMap public venue voting.
+  • Mixed circles or Women-Only circles.
+  • 4-Week Topic Micro-Clubs & Local Partner Cafe Perks (e.g., Mozart's Coffee Roasters & Emerald Tavern in Austin).
+  • Community Profiles: members can upload 1 main photo, up to 3 gallery photos, and publish a 2–3 line quote/thought.
+  • Mutual Connections: double-blind feedback unlocks 1-on-1 re-meet chat; 3 completed meetups earn the Permanent Friend badge.
+  • Verified City Host program (after 3+ meetups or admin approval) & +1 Friend Referral Pass.
+  • Safety Center: real-time chat guard, Block, Report, Leave Group, I Feel Unsafe, human Trust & Safety review.
+  • Support contact: Email knous074@gmail.com | Phone/WhatsApp +91 9826348566.
+Style rules:
+- Reply warmly, clearly, and concisely (2–5 sentences or short bullets). Match English or Hindi/Hinglish based on the user's message.
+- Never claim KnoUs is a dating app, never promise romantic matches, and never make up unverified discounts.`;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -708,6 +738,7 @@ async function startServer() {
     const dodo = getDodoConfig();
 
     res.json({
+      geminiConfigured: Boolean(geminiClient),
       diditConfigured,
       diditWebhookConfigured,
       resendConfigured,
@@ -717,6 +748,80 @@ async function startServer() {
       dodoMode: dodo.configured ? dodo.mode : 'unconfigured',
       dodoMissingSecrets: dodo.missingSecrets,
     });
+  });
+
+  // Public/Member KnoUs AI Assistant powered by Gemini Interactions API
+  app.post('/api/assistant/chat', async (req: Request, res: Response) => {
+    if (!geminiClient) {
+      res.status(503).json({
+        mode: 'config_required',
+        error: 'KnoUs AI Assistant is waiting for GEMINI_API_KEY in server settings.',
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      message?: string;
+      history?: {role?: string; text?: string}[];
+    };
+
+    const userMessage = String(body.message || '').trim().slice(0, 600);
+    if (!userMessage) {
+      res.status(400).json({error: 'Please enter a question for KnoUs AI Assistant.'});
+      return;
+    }
+
+    const safeHistory = Array.isArray(body.history)
+      ? body.history
+          .slice(-8)
+          .map((turn) => ({
+            role: turn?.role === 'assistant' ? 'Assistant' : 'User',
+            text: String(turn?.text || '').trim().slice(0, 500),
+          }))
+          .filter((turn) => Boolean(turn.text))
+      : [];
+
+    const promptText =
+      safeHistory.length > 0
+        ? `Previous conversation:\n${safeHistory
+            .map((h) => `${h.role}: ${h.text}`)
+            .join('\n')}\n\nUser: ${userMessage}`
+        : userMessage;
+
+    try {
+      const interaction = await geminiClient.interactions.create({
+        model: 'gemini-4-hydrogen',
+        input: promptText,
+        system_instruction: KNOUS_ASSISTANT_SYSTEM_PROMPT,
+        generation_config: {thinking_level: 'low'},
+        store: false,
+      });
+
+      const reply = (interaction.output_text || '').trim();
+      if (!reply) {
+        res.status(502).json({error: 'AI Assistant returned an empty response. Please try again.'});
+        return;
+      }
+
+      res.json({
+        mode: 'gemini_live',
+        reply,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach Gemini AI service.';
+      const status =
+        msg.includes('403') || msg.includes('PERMISSION_DENIED')
+          ? 403
+          : msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')
+          ? 429
+          : 502;
+      res.status(status).json({
+        error:
+          status === 429
+            ? 'AI Assistant is temporarily busy. Please try again in a moment.'
+            : 'KnoUs AI Assistant could not respond right now. Please try again or reach us on WhatsApp.',
+      });
+    }
   });
 
   // Dodo Payments: Create Checkout Session (Firebase-authenticated)
