@@ -449,13 +449,13 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
         setDodoCheckoutPlan(effPlan);
       }
       if (effPlan === 'verification') {
-        setOnboardingStep('verification');
+        setTimeout(() => setOnboardingStep('verification'), 0);
       } else if (effPlan === 'single' || effPlan === 'monthly') {
-        setActiveTab('membership');
+        setTimeout(() => setActiveTab('membership'), 0);
       }
       setDodoNotice('Verifying your Dodo payment and syncing your receipt...');
     }
-  }, [setOnboardingStep, setProfile]);
+  }, []);
 
   const stopCameraStream = () => {
     if (cameraStreamRef.current) {
