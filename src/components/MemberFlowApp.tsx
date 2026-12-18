@@ -1390,7 +1390,9 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
             paymentId: payRef,
           }).catch(() => {});
         }
-        setOnboardingStep('verification');
+        setTimeout(() => {
+          setOnboardingStep('verification');
+        }, 0);
         setDodoNotice('✓ $2.99 Verification payment confirmed via Dodo Payments!');
       } else if (plan === 'monthly') {
         const subId = res.subscriptionId || profile.dodoSubscriptionId || '';
@@ -1434,7 +1436,9 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
             paymentId: subId || payRef,
           }).catch(() => {});
         }
-        setActiveTab('membership');
+        setTimeout(() => {
+          setActiveTab('membership');
+        }, 0);
         setDodoNotice('✓ Monthly Social Membership ($14.99/mo) activated via Dodo Payments!');
       } else {
         const updated: UserProfile = {
@@ -1476,7 +1480,9 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
             paymentId: payRef,
           }).catch(() => {});
         }
-        setActiveTab('membership');
+        setTimeout(() => {
+          setActiveTab('membership');
+        }, 0);
         setDodoNotice('✓ Single Verified Meetup Pass ($3.99) confirmed via Dodo Payments!');
       }
 
@@ -1543,6 +1549,12 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
       ).trim();
 
       if (pid || (sid && (urlReturn || storedReturn || storedCheckout || profile.dodoLastSessionId))) {
+        // Clear pending immediately to prevent re-triggering loop
+        try {
+          localStorage.removeItem('knous_pending_dodo_return');
+          localStorage.removeItem('knous_pending_dodo_checkout');
+        } catch {}
+
         handleVerifyDodoCheckout({
           paymentId: pid || undefined,
           sessionId: sid || undefined,
@@ -1557,7 +1569,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
     const onWindowFocus = () => runAutoSync();
     window.addEventListener('focus', onWindowFocus);
     return () => window.removeEventListener('focus', onWindowFocus);
-  }, [authReady, firebaseUser?.uid, profile.dodoLastSessionId]);
+  }, [authReady, firebaseUser?.uid]);
 
   const handleCancelMonthlyMembership = async () => {
     if (!firebaseUser) return;
