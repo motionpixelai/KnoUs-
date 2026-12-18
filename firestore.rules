@@ -117,6 +117,8 @@ service cloud.firestore {
           'reliabilityScore', 'meetupsAttended', 'noShowCount', 'isCityHost', 'referredByCode',
           'membershipPlan', 'nextBillingDate', 'membershipCancelled',
           'dodoSubscriptionId', 'dodoLastSessionId',
+          'singlePassCredits', 'singlePassRefundable', 'monthlyMeetupsUsed', 'monthlyMeetupLimit',
+          'lastPaymentId', 'lastPaymentPlan', 'refundedAmountLabel', 'showUpStreak', 'vibeCompliments',
           'blockedMemberIds',
           'accountStatus', 'createdAt', 'updatedAt'
         ]) &&
@@ -154,6 +156,15 @@ service cloud.firestore {
         data.membershipCancelled is bool &&
         (!('dodoSubscriptionId' in data) || isValidString(data.dodoSubscriptionId, 0, 128)) &&
         (!('dodoLastSessionId' in data) || isValidString(data.dodoLastSessionId, 0, 128)) &&
+        (!('singlePassCredits' in data) || (data.singlePassCredits is number && data.singlePassCredits >= 0 && data.singlePassCredits <= 10)) &&
+        (!('singlePassRefundable' in data) || data.singlePassRefundable is bool) &&
+        (!('monthlyMeetupsUsed' in data) || (data.monthlyMeetupsUsed is number && data.monthlyMeetupsUsed >= 0 && data.monthlyMeetupsUsed <= 10)) &&
+        (!('monthlyMeetupLimit' in data) || (data.monthlyMeetupLimit is number && data.monthlyMeetupLimit >= 1 && data.monthlyMeetupLimit <= 10)) &&
+        (!('lastPaymentId' in data) || isValidString(data.lastPaymentId, 0, 128)) &&
+        (!('lastPaymentPlan' in data) || data.lastPaymentPlan in ['', 'verification', 'single', 'monthly']) &&
+        (!('refundedAmountLabel' in data) || isValidString(data.refundedAmountLabel, 0, 30)) &&
+        (!('showUpStreak' in data) || (data.showUpStreak is number && data.showUpStreak >= 0 && data.showUpStreak <= 500)) &&
+        (!('vibeCompliments' in data) || isValidStringList(data.vibeCompliments, 12)) &&
         isValidStringList(data.blockedMemberIds, 50) &&
         data.accountStatus in ['active', 'restricted', 'banned'] &&
         data.createdAt is timestamp &&
@@ -340,6 +351,27 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidGroupPoll(data) {
+      return data.keys().hasAll([
+          'id', 'groupId', 'creatorUid', 'creatorName',
+          'question', 'optionA', 'optionB', 'votesA', 'votesB', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'groupId', 'creatorUid', 'creatorName',
+          'question', 'optionA', 'optionB', 'votesA', 'votesB', 'createdAt'
+        ]) &&
+        isValidId(data.id) &&
+        isValidId(data.groupId) &&
+        isValidId(data.creatorUid) &&
+        isValidString(data.creatorName, 1, 40) &&
+        isValidString(data.question, 3, 180) &&
+        isValidString(data.optionA, 1, 80) &&
+        isValidString(data.optionB, 1, 80) &&
+        isValidStringList(data.votesA, 12) &&
+        isValidStringList(data.votesB, 12) &&
+        data.createdAt is timestamp;
+    }
+
     function isValidMeetupFeedback(data) {
       return data.keys().hasAll(['fromUid', 'toUid', 'meetupRating', 'wouldMeetAgain', 'createdAt']) &&
         data.keys().hasOnly(['fromUid', 'toUid', 'meetupRating', 'wouldMeetAgain', 'createdAt']) &&
@@ -492,7 +524,7 @@ service cloud.firestore {
         isValidString(data.dateLabel, 1, 40) &&
         isValidString(data.label, 1, 100) &&
         isValidString(data.amount, 1, 20) &&
-        data.status in ['Paid', 'Complimentary', 'Active', 'Cancelled'] &&
+        data.status in ['Paid', 'Complimentary', 'Active', 'Cancelled', 'Refunded'] &&
         isValidString(data.note, 0, 200) &&
         data.createdAt is timestamp;
     }
@@ -554,6 +586,10 @@ service cloud.firestore {
         (!('reliabilityScore' in incoming()) || incoming().reliabilityScore == 100) &&
         (!('meetupsAttended' in incoming()) || incoming().meetupsAttended == 0) &&
         (!('noShowCount' in incoming()) || incoming().noShowCount == 0) &&
+        (!('singlePassCredits' in incoming()) || incoming().singlePassCredits == 0) &&
+        (!('singlePassRefundable' in incoming()) || incoming().singlePassRefundable == false) &&
+        (!('monthlyMeetupsUsed' in incoming()) || incoming().monthlyMeetupsUsed == 0) &&
+        (!('showUpStreak' in incoming()) || incoming().showUpStreak == 0) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isValidUserAccount(incoming()) &&
@@ -573,6 +609,8 @@ service cloud.firestore {
               'reliabilityScore', 'meetupsAttended', 'noShowCount', 'isCityHost', 'referredByCode',
               'membershipPlan', 'nextBillingDate', 'membershipCancelled',
               'dodoSubscriptionId', 'dodoLastSessionId',
+              'singlePassCredits', 'singlePassRefundable', 'monthlyMeetupsUsed', 'monthlyMeetupLimit',
+              'lastPaymentId', 'lastPaymentPlan', 'refundedAmountLabel', 'showUpStreak', 'vibeCompliments',
               'blockedMemberIds', 'updatedAt'
             ])
           )
@@ -827,6 +865,32 @@ service cloud.firestore {
           );
         allow delete: if isValidId(groupId) && isValidId(proposalId) && (
           isAdmin() || (isGroupMember(groupId) && existing().proposerUid == request.auth.uid)
+        );
+      }
+
+      match /polls/{pollId} {
+        allow get: if isValidId(groupId) && isValidId(pollId) && (isGroupMember(groupId) || isAdmin());
+        allow list: if isValidId(groupId) && (isGroupMember(groupId) || isAdmin());
+        allow create: if isValidId(groupId) && isValidId(pollId) &&
+          isGroupMember(groupId) &&
+          isValidGroupPoll(incoming()) &&
+          incoming().id == pollId &&
+          incoming().groupId == groupId &&
+          incoming().creatorUid == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(groupId) && isValidId(pollId) &&
+          isValidGroupPoll(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().groupId == existing().groupId &&
+          incoming().creatorUid == existing().creatorUid &&
+          incoming().createdAt == existing().createdAt && (
+            isAdmin() || (
+              isGroupMember(groupId) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['votesA', 'votesB'])
+            )
+          );
+        allow delete: if isValidId(groupId) && isValidId(pollId) && (
+          isAdmin() || (isGroupMember(groupId) && existing().creatorUid == request.auth.uid)
         );
       }
 

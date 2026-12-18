@@ -39,6 +39,15 @@
         "membershipCancelled": { "type": "boolean" },
         "dodoSubscriptionId": { "type": "string", "maxLength": 128 },
         "dodoLastSessionId": { "type": "string", "maxLength": 128 },
+        "singlePassCredits": { "type": "number" },
+        "singlePassRefundable": { "type": "boolean" },
+        "monthlyMeetupsUsed": { "type": "number" },
+        "monthlyMeetupLimit": { "type": "number" },
+        "lastPaymentId": { "type": "string", "maxLength": 128 },
+        "lastPaymentPlan": { "type": "string", "enum": ["", "verification", "single", "monthly"] },
+        "refundedAmountLabel": { "type": "string", "maxLength": 30 },
+        "showUpStreak": { "type": "number" },
+        "vibeCompliments": { "type": "array" },
         "blockedMemberIds": { "type": "array" },
         "accountStatus": { "type": "string", "enum": ["active", "restricted", "banned"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -293,6 +302,35 @@
         "createdAt"
       ]
     },
+    "GroupPoll": {
+      "title": "GroupPoll",
+      "description": "Live Would-You-Rather or Table Game poll inside a 48h group room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "groupId": { "type": "string", "maxLength": 128 },
+        "creatorUid": { "type": "string", "maxLength": 128 },
+        "creatorName": { "type": "string", "maxLength": 40 },
+        "question": { "type": "string", "maxLength": 180 },
+        "optionA": { "type": "string", "maxLength": 80 },
+        "optionB": { "type": "string", "maxLength": 80 },
+        "votesA": { "type": "array" },
+        "votesB": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "groupId",
+        "creatorUid",
+        "creatorName",
+        "question",
+        "optionA",
+        "optionB",
+        "votesA",
+        "votesB",
+        "createdAt"
+      ]
+    },
     "MeetupFeedback": {
       "title": "MeetupFeedback",
       "description": "Double-blind private post-meetup yes/no response between two members.",
@@ -501,7 +539,7 @@
         "dateLabel": { "type": "string", "maxLength": 40 },
         "label": { "type": "string", "maxLength": 100 },
         "amount": { "type": "string", "maxLength": 20 },
-        "status": { "type": "string", "enum": ["Paid", "Complimentary", "Active", "Cancelled"] },
+        "status": { "type": "string", "enum": ["Paid", "Complimentary", "Active", "Cancelled", "Refunded"] },
         "note": { "type": "string", "maxLength": 200 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -608,6 +646,10 @@
     "/groups/{groupId}/venueProposals/{proposalId}": {
       "schema": { "$ref": "#/entities/VenueProposal" },
       "description": "Democratic public venue proposals and votes inside a group."
+    },
+    "/groups/{groupId}/polls/{pollId}": {
+      "schema": { "$ref": "#/entities/GroupPoll" },
+      "description": "Live Would-You-Rather and Table Game polls inside a 48h group room."
     },
     "/groups/{groupId}/feedback/{feedbackId}": {
       "schema": { "$ref": "#/entities/MeetupFeedback" },

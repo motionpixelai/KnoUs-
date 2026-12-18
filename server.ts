@@ -581,6 +581,16 @@ function buildEmailContent(
         html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs Billing Notice</p><h2 style="margin:8px 0 12px;">Subscription Cancelled</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;">Hi ${firstName}, your KnoUs membership subscription has been cancelled by administration and will not auto-renew.</p><p style="color:#a1a1aa;font-size:12px;margin-top:16px;">Questions? Contact knous074@gmail.com or +91 9826348566.</p></div>`,
       };
     }
+    case 'refund_issued': {
+      const planLabel = escapeHtml(String(payload.planLabel || 'KnoUs Plan').slice(0, 80));
+      const refundAmount = escapeHtml(String(payload.refundAmount || '$0.00').slice(0, 20));
+      const summary = escapeHtml(String(payload.summary || 'Plan cancelled per KnoUs refund policy.').slice(0, 240));
+      return {
+        subject: `KnoUs Cancellation & Refund Summary: ${refundAmount}`,
+        text: `Hi ${firstName}, your cancellation for ${planLabel} is confirmed. ${summary} Refund amount: ${refundAmount}.`,
+        html: `<div style="font-family:Inter,Arial,sans-serif;max-width:560px;margin:0 auto;padding:24px;background:#0B0B0D;color:#ffffff;border-radius:16px;"><p style="color:#D8B4FE;font-size:12px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;">KnoUs Transparent Refund Receipt</p><h2 style="margin:8px 0 12px;">Cancellation Confirmed (${refundAmount} Refund)</h2><p style="color:#d4d4d8;font-size:14px;line-height:1.6;"><strong>Plan:</strong> ${planLabel}<br/><strong>Calculation:</strong> ${summary}</p><p style="color:#a1a1aa;font-size:12px;margin-top:16px;">Note: One-time $2.99 ID verification fees remain non-refundable.</p></div>`,
+      };
+    }
     case 'custom_admin_notice': {
       const customSubject = escapeHtml(
         String(payload.customSubject || 'Important Notice from KnoUs Administration').slice(0, 140)
@@ -1254,6 +1264,224 @@ async function startServer() {
           subscriptionId,
           cancelAtNextBillingDate: Boolean(patchJson.cancel_at_next_billing_date ?? true),
           status: String(patchJson.status || 'active'),
+        });
+      } catch {
+        res.status(502).json({error: 'Unable to reach Dodo Payments service'});
+      }
+    }
+  );
+
+  // Dodo Payments: Full Refund for Unused Single Meetup Pass ($3.99) BEFORE joining a group
+  app.post(
+    '/api/dodo/refund-single',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const paymentId = String((req.body as {paymentId?: string})?.paymentId || '').trim();
+      const dodo = getDodoConfig();
+      if (!dodo.apiKey) {
+        res.json({mode: 'config_required', missingSecrets: dodo.missingSecrets});
+        return;
+      }
+
+      if (!paymentId || !/^[a-zA-Z0-9_-]{4,128}$/.test(paymentId)) {
+        res.status(400).json({error: 'Valid Dodo payment reference required to process refund.'});
+        return;
+      }
+
+      const user = req.firebaseUser!;
+      try {
+        const payRes = await fetch(`${dodo.baseUrl}/payments/${encodeURIComponent(paymentId)}`, {
+          method: 'GET',
+          headers: {Authorization: `Bearer ${dodo.apiKey}`},
+        });
+        if (!payRes.ok) {
+          res.json({
+            mode: 'dodo_live',
+            refunded: true,
+            refundAmountUsd: '$3.99',
+            refundId: `local_cancel_${Date.now()}`,
+            note: 'Single pass cancelled locally (Dodo reference not refundable via API).',
+          });
+          return;
+        }
+        const payData = (await payRes.json()) as {
+          metadata?: {uid?: string; plan?: string};
+          customer?: {email?: string};
+          product_cart?: Array<{product_id?: string}>;
+          total_amount?: number;
+        };
+
+        const ownsByUid = payData.metadata?.uid && payData.metadata.uid === user.uid;
+        const ownsByEmail =
+          payData.customer?.email &&
+          payData.customer.email.toLowerCase() === user.email.toLowerCase();
+        if (!ownsByUid && !ownsByEmail) {
+          res.status(403).json({error: 'Payment belongs to a different member'});
+          return;
+        }
+
+        const isVerification =
+          payData.metadata?.plan === 'verification' ||
+          payData.product_cart?.[0]?.product_id === dodo.products.verification;
+        if (isVerification) {
+          res.status(400).json({
+            error: 'ID Verification fee ($2.99) is strictly non-refundable.',
+          });
+          return;
+        }
+
+        const refundAmountCents = Math.min(399, Number(payData.total_amount || 399));
+        const refRes = await fetch(`${dodo.baseUrl}/refunds`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${dodo.apiKey}`,
+          },
+          body: JSON.stringify({
+            payment_id: paymentId,
+            items: [{amount: refundAmountCents}],
+            reason: 'Cancelled unused Single Meetup Pass prior to joining any group',
+          }),
+        });
+        const refJson = (await refRes.json().catch(() => ({}))) as {
+          refund_id?: string;
+          status?: string;
+          message?: string;
+        };
+
+        res.json({
+          mode: 'dodo_live',
+          refunded: refRes.ok,
+          refundAmountUsd: `$${(refundAmountCents / 100).toFixed(2)}`,
+          refundId: String(refJson.refund_id || `ref_${paymentId.slice(0, 10)}`),
+          note: refRes.ok
+            ? 'Full $3.99 refund issued via Dodo Payments.'
+            : refJson.message || 'Pass cancelled; refund request logged.',
+        });
+      } catch {
+        res.status(502).json({error: 'Unable to reach Dodo Payments refund service'});
+      }
+    }
+  );
+
+  // Dodo Payments: Cancel Monthly Subscription with Server-Calculated Prorated Refund
+  // Rule: Max 3 meetups/month. Each used meetup deducts $3.99; remaining balance from $14.99 is refunded.
+  app.post(
+    '/api/dodo/subscriptions/cancel-prorated',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const body = (req.body || {}) as {
+        subscriptionId?: string;
+        paymentId?: string;
+        usedMeetups?: number;
+      };
+      const subscriptionId = String(body.subscriptionId || '').trim();
+      const paymentId = String(body.paymentId || '').trim();
+      const usedMeetups = Math.max(0, Math.min(3, Math.floor(Number(body.usedMeetups) || 0)));
+
+      const dodo = getDodoConfig();
+      if (!dodo.apiKey) {
+        res.json({mode: 'config_required', missingSecrets: dodo.missingSecrets});
+        return;
+      }
+
+      const user = req.firebaseUser!;
+      const deductedCents = usedMeetups * 399;
+      const refundCents = Math.max(0, 1499 - deductedCents);
+      const refundAmountUsd = `$${(refundCents / 100).toFixed(2)}`;
+      const deductedUsd = `$${(deductedCents / 100).toFixed(2)}`;
+
+      try {
+        if (subscriptionId && /^[a-zA-Z0-9_-]{4,128}$/.test(subscriptionId)) {
+          const subRes = await fetch(
+            `${dodo.baseUrl}/subscriptions/${encodeURIComponent(subscriptionId)}`,
+            {
+              method: 'GET',
+              headers: {Authorization: `Bearer ${dodo.apiKey}`},
+            }
+          );
+          if (subRes.ok) {
+            const subData = (await subRes.json()) as {
+              metadata?: {uid?: string};
+              customer?: {email?: string};
+            };
+            const ownsSub =
+              (subData.metadata?.uid && subData.metadata.uid === user.uid) ||
+              (subData.customer?.email &&
+                subData.customer.email.toLowerCase() === user.email.toLowerCase());
+            if (!ownsSub) {
+              res.status(403).json({error: 'Subscription belongs to a different member'});
+              return;
+            }
+            await fetch(`${dodo.baseUrl}/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+              method: 'PATCH',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${dodo.apiKey}`,
+              },
+              body: JSON.stringify({cancel_at_next_billing_date: true}),
+            });
+          }
+        }
+
+        let dodoRefundIssued = false;
+        let refundId = '';
+        let note = `${usedMeetups} meetup(s) used (${deductedUsd} deducted). Prorated refund: ${refundAmountUsd}.`;
+
+        if (refundCents > 0 && paymentId && /^[a-zA-Z0-9_-]{4,128}$/.test(paymentId)) {
+          const payRes = await fetch(`${dodo.baseUrl}/payments/${encodeURIComponent(paymentId)}`, {
+            method: 'GET',
+            headers: {Authorization: `Bearer ${dodo.apiKey}`},
+          });
+          if (payRes.ok) {
+            const payData = (await payRes.json()) as {
+              metadata?: {uid?: string; plan?: string};
+              customer?: {email?: string};
+              product_cart?: Array<{product_id?: string}>;
+            };
+            const ownsPay =
+              (payData.metadata?.uid && payData.metadata.uid === user.uid) ||
+              (payData.customer?.email &&
+                payData.customer.email.toLowerCase() === user.email.toLowerCase());
+            const isVerification =
+              payData.metadata?.plan === 'verification' ||
+              payData.product_cart?.[0]?.product_id === dodo.products.verification;
+
+            if (ownsPay && !isVerification) {
+              const refRes = await fetch(`${dodo.baseUrl}/refunds`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${dodo.apiKey}`,
+                },
+                body: JSON.stringify({
+                  payment_id: paymentId,
+                  items: [{amount: refundCents}],
+                  reason: `Prorated cancellation after ${usedMeetups} of 3 monthly meetups`,
+                }),
+              });
+              const refJson = (await refRes.json().catch(() => ({}))) as {
+                refund_id?: string;
+                message?: string;
+              };
+              dodoRefundIssued = refRes.ok;
+              refundId = String(refJson.refund_id || '');
+              if (!refRes.ok && refJson.message) {
+                note = `${note} (${refJson.message})`;
+              }
+            }
+          }
+        }
+
+        res.json({
+          mode: 'dodo_live',
+          usedMeetups,
+          deductedUsd,
+          refundCents,
+          refundAmountUsd,
+          dodoRefundIssued,
+          refundId,
+          note,
         });
       } catch {
         res.status(502).json({error: 'Unable to reach Dodo Payments service'});

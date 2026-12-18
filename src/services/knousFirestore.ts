@@ -231,6 +231,17 @@ export async function fetchUserAccount(
       membershipCancelled: Boolean(data.membershipCancelled),
       dodoSubscriptionId: String(data.dodoSubscriptionId || ''),
       dodoLastSessionId: String(data.dodoLastSessionId || ''),
+      singlePassCredits: typeof data.singlePassCredits === 'number' ? data.singlePassCredits : 0,
+      singlePassRefundable: Boolean(data.singlePassRefundable),
+      monthlyMeetupsUsed: typeof data.monthlyMeetupsUsed === 'number' ? data.monthlyMeetupsUsed : 0,
+      monthlyMeetupLimit: typeof data.monthlyMeetupLimit === 'number' ? data.monthlyMeetupLimit : 3,
+      lastPaymentId: String(data.lastPaymentId || ''),
+      lastPaymentPlan: (data.lastPaymentPlan || '') as '' | 'verification' | 'single' | 'monthly',
+      refundedAmountLabel: String(data.refundedAmountLabel || ''),
+      showUpStreak: typeof data.showUpStreak === 'number' ? data.showUpStreak : 0,
+      vibeCompliments: Array.isArray(data.vibeCompliments)
+        ? (data.vibeCompliments as string[]).map((c) => String(c || '')).filter(Boolean).slice(0, 12)
+        : [],
       blockedMemberIds: Array.isArray(data.blockedMemberIds)
         ? data.blockedMemberIds.slice(0, 50)
         : [],
@@ -310,6 +321,17 @@ export async function saveUserAccount(
       membershipCancelled: Boolean(profile.membershipCancelled),
       dodoSubscriptionId: cleanStr(profile.dodoSubscriptionId || '', 128, ''),
       dodoLastSessionId: cleanStr(profile.dodoLastSessionId || '', 128, ''),
+      singlePassCredits: Math.max(0, Math.min(10, Number(profile.singlePassCredits) || 0)),
+      singlePassRefundable: Boolean(profile.singlePassRefundable),
+      monthlyMeetupsUsed: Math.max(0, Math.min(10, Number(profile.monthlyMeetupsUsed) || 0)),
+      monthlyMeetupLimit: Math.max(1, Math.min(10, Number(profile.monthlyMeetupLimit) || 3)),
+      lastPaymentId: cleanStr(profile.lastPaymentId || '', 128, ''),
+      lastPaymentPlan: profile.lastPaymentPlan || '',
+      refundedAmountLabel: cleanStr(profile.refundedAmountLabel || '', 30, ''),
+      showUpStreak: Math.max(0, Math.min(500, Number(profile.showUpStreak) || 0)),
+      vibeCompliments: Array.isArray(profile.vibeCompliments)
+        ? profile.vibeCompliments.map((c) => cleanStr(c, 50)).filter(Boolean).slice(0, 12)
+        : [],
       blockedMemberIds: sanitizedBlocks,
       updatedAt: serverTimestamp(),
     };
@@ -1695,7 +1717,8 @@ export function formatBillingReceipts(
       status:
         data.status === 'Paid' ||
         data.status === 'Active' ||
-        data.status === 'Cancelled'
+        data.status === 'Cancelled' ||
+        data.status === 'Refunded'
           ? data.status
           : 'Complimentary',
       note: String(data.note || ''),
@@ -3369,3 +3392,36 @@ export async function adminSendBroadcastNotification(params: {
 }
 
 
+
+export async function refundSingleMeetupPass(paymentId: string): Promise<{refunded: boolean; refundAmountUsd: string; note: string}> {
+  const headers = await getBearerAuthHeaders();
+  const res = await fetch('/api/dodo/refund-single', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ paymentId }),
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error || 'Could not process single pass refund.');
+  }
+  return json;
+}
+
+export async function cancelMonthlyProrated(subscriptionId: string, paymentId: string, usedMeetups: number): Promise<{
+  refundCents: number;
+  refundAmountUsd: string;
+  dodoRefundIssued: boolean;
+  note: string;
+}> {
+  const headers = await getBearerAuthHeaders();
+  const res = await fetch('/api/dodo/subscriptions/cancel-prorated', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ subscriptionId, paymentId, usedMeetups }),
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error || 'Could not process prorated monthly cancellation.');
+  }
+  return json;
+}

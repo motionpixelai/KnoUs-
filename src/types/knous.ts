@@ -64,6 +64,15 @@ export interface UserProfile {
   membershipCancelled: boolean;
   dodoSubscriptionId?: string;
   dodoLastSessionId?: string;
+  singlePassCredits?: number;
+  singlePassRefundable?: boolean;
+  monthlyMeetupsUsed?: number;
+  monthlyMeetupLimit?: number;
+  lastPaymentId?: string;
+  lastPaymentPlan?: '' | 'verification' | 'single' | 'monthly';
+  refundedAmountLabel?: string;
+  showUpStreak?: number;
+  vibeCompliments?: string[];
   blockedMemberIds: string[];
   leftGroup: boolean;
   accountStatus?: 'active' | 'restricted' | 'banned';
@@ -253,8 +262,20 @@ export interface PaymentReceipt {
   date: string;
   label: string;
   amount: string;
-  status: 'Paid' | 'Complimentary' | 'Active' | 'Cancelled';
+  status: 'Paid' | 'Complimentary' | 'Active' | 'Cancelled' | 'Refunded';
   note: string;
+}
+
+export interface GroupPoll {
+  id: string;
+  groupId: string;
+  creatorUid: string;
+  creatorName: string;
+  question: string;
+  optionA: string;
+  optionB: string;
+  votesA: string[];
+  votesB: string[];
 }
 
 export interface UserNotification {
