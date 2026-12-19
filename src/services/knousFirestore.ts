@@ -3,6 +3,7 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  enableNetwork,
   getDoc,
   getDocs,
   limit,
@@ -16,7 +17,13 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {IMAGES, STARTER_CLUB_TEMPLATES, STARTER_PARTNER_PERKS} from '../data/knousData';
-import {auth, db, handleFirestoreError, OperationType} from '../firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from '../firebase';
 import {
   AccountAppeal,
   ChatMessage,
@@ -150,7 +157,18 @@ export async function fetchUserAccount(
 }> {
   const userPath = `users/${uid}`;
   try {
-    const snap = await getDoc(doc(db, 'users', uid));
+    let snap;
+    try {
+      snap = await getDoc(doc(db, 'users', uid));
+    } catch (firstErr) {
+      if (isFirestoreOfflineError(firstErr)) {
+        await enableNetwork(db).catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 1200));
+        snap = await getDoc(doc(db, 'users', uid));
+      } else {
+        throw firstErr;
+      }
+    }
     if (!snap.exists()) {
       return {profile: null, activeGroupId: '', accountStatus: 'active'};
     }
