@@ -86,14 +86,24 @@ export const Navbar: React.FC<NavbarProps> = ({
 
         {/* Zone 3: 1 primary CTA action */}
         <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={onStartOnboarding}
-            className="hidden sm:inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D8B4FE]"
-          >
-            <span>Get Started</span>
-            <ArrowUpRight className="w-4 h-4" />
-          </button>
+          {activeView === 'website' ? (
+            <button
+              type="button"
+              onClick={onStartOnboarding}
+              className="hidden sm:inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#D8B4FE]"
+            >
+              <span>{firebaseUser ? 'Continue Setup' : 'Get Started'}</span>
+              <ArrowUpRight className="w-4 h-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleLinkClick(() => onNavigateView('website'))}
+              className="hidden sm:inline-flex items-center gap-1.5 px-4 py-2 rounded-full border border-white/15 hover:bg-white/10 text-zinc-200 hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>← Back to Website</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -145,16 +155,18 @@ export const Navbar: React.FC<NavbarProps> = ({
               Admin
             </button>
           )}
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={() => handleLinkClick(onStartOnboarding)}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-5 py-3 rounded-full bg-[#7C3AED] text-white text-sm font-semibold"
-            >
-              <span>Get Started</span>
-              <ArrowUpRight className="w-4 h-4" />
-            </button>
-          </div>
+          {activeView === 'website' && (
+            <div className="pt-2">
+              <button
+                type="button"
+                onClick={() => handleLinkClick(onStartOnboarding)}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-5 py-3 rounded-full bg-[#7C3AED] text-white text-sm font-semibold"
+              >
+                <span>{firebaseUser ? 'Continue Setup' : 'Get Started'}</span>
+                <ArrowUpRight className="w-4 h-4" />
+              </button>
+            </div>
+          )}
         </div>
       )}
     </header>

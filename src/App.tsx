@@ -70,7 +70,7 @@ export default function App() {
 
     const safetyTimer = setTimeout(() => {
       if (active) setAuthReady(true);
-    }, 6000);
+    }, 9000);
 
     let unsubscribe: (() => void) | undefined;
 
@@ -87,7 +87,7 @@ export default function App() {
             try {
               const result = await Promise.race([
                 fetchUserAccount(user.uid),
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+                new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
               ]);
               if (!active) return;
               if (result && result.profile) {
@@ -152,6 +152,9 @@ export default function App() {
 
   const handleStartOnboarding = () => {
     setActiveView('member');
+    if (firebaseUser && !profile.verified && onboardingStep === 'welcome') {
+      setOnboardingStep('account');
+    }
     window.scrollTo({top: 0, behavior: 'smooth'});
   };
 

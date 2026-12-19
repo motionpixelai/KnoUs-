@@ -308,6 +308,8 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
   const [agreedTerms, setAgreedTerms] = useState(true);
   const [agreedPrivacy, setAgreedPrivacy] = useState(true);
   const [accountError, setAccountError] = useState('');
+  const [onboardingSaving, setOnboardingSaving] = useState(false);
+  const [onboardingStepError, setOnboardingStepError] = useState('');
   const [customInterestInput, setCustomInterestInput] = useState('');
   const [verifyingProgress, setVerifyingProgress] = useState(false);
 
@@ -1481,6 +1483,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
 
   const handleAccountContinue = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (onboardingSaving) return;
     if (!profile.name.trim()) {
       setAccountError('Please enter your first name.');
       return;
@@ -1494,25 +1497,37 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
       return;
     }
     setAccountError('');
-    const sanitizedProfile = {
-      ...profile,
-      avatarUrl: sanitizeAvatarUrl(profile.avatarUrl),
-      referredByCode: (profile.referredByCode || '').trim().toUpperCase().slice(0, 32),
-    };
-    setProfile(sanitizedProfile);
-    await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', sanitizedProfile, activeGroupId);
-    if (sanitizedProfile.referredByCode) {
-      try {
-        await redeemReferralCode(
-          sanitizedProfile.referredByCode,
-          firebaseUser.uid,
-          sanitizedProfile.name
-        );
-      } catch {
-        // Ignore if referral code was invalid or already redeemed; user can retry in dashboard
+    setOnboardingStepError('');
+    setOnboardingSaving(true);
+    try {
+      const sanitizedProfile = {
+        ...profile,
+        avatarUrl: sanitizeAvatarUrl(profile.avatarUrl),
+        referredByCode: (profile.referredByCode || '').trim().toUpperCase().slice(0, 32),
+      };
+      setProfile(sanitizedProfile);
+      await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', sanitizedProfile, activeGroupId);
+      if (sanitizedProfile.referredByCode) {
+        try {
+          await redeemReferralCode(
+            sanitizedProfile.referredByCode,
+            firebaseUser.uid,
+            sanitizedProfile.name
+          );
+        } catch {
+          // Ignore if referral code was invalid or already redeemed; user can retry in dashboard
+        }
       }
+      setOnboardingStep('interests');
+    } catch (err) {
+      setAccountError(
+        err instanceof Error
+          ? err.message
+          : 'Could not save your account details right now. Please try again.'
+      );
+    } finally {
+      setOnboardingSaving(false);
     }
-    setOnboardingStep('interests');
   };
 
   const handleToggleInterest = (interest: string) => {
@@ -2092,7 +2107,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                     </button>
                   </div>
                   <input
-                    type="url"
+                    type="text"
                     value={profile.avatarUrl}
                     onChange={(e) => setProfile((p) => ({...p, avatarUrl: e.target.value}))}
                     placeholder="Optional https:// photo URL (leave blank for clean initials)"
@@ -2227,9 +2242,10 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-7 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-sm font-semibold text-white cursor-pointer"
+                  disabled={onboardingSaving}
+                  className="px-7 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-sm font-semibold text-white cursor-pointer"
                 >
-                  Save &amp; Continue
+                  {onboardingSaving ? 'Saving...' : 'Save & Continue'}
                 </button>
               </div>
             </form>
@@ -2295,29 +2311,44 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                 </button>
               </form>
 
+              {onboardingStepError && <p className="text-sm text-rose-400">{onboardingStepError}</p>}
+
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
-                  onClick={() => setOnboardingStep('account')}
+                  onClick={() => {
+                    setOnboardingStepError('');
+                    setOnboardingStep('account');
+                  }}
                   className="text-sm text-zinc-400 hover:text-white cursor-pointer"
                 >
                   Back
                 </button>
                 <button
                   type="button"
-                  disabled={profile.interests.length < 3}
+                  disabled={profile.interests.length < 3 || onboardingSaving}
                   onClick={async () => {
-                    await saveUserAccount(
-                      firebaseUser.uid,
-                      firebaseUser.email || '',
-                      profile,
-                      activeGroupId
-                    );
-                    setOnboardingStep('vibe');
+                    setOnboardingStepError('');
+                    setOnboardingSaving(true);
+                    try {
+                      await saveUserAccount(
+                        firebaseUser.uid,
+                        firebaseUser.email || '',
+                        profile,
+                        activeGroupId
+                      );
+                      setOnboardingStep('vibe');
+                    } catch (err) {
+                      setOnboardingStepError(
+                        err instanceof Error ? err.message : 'Could not save interests. Please retry.'
+                      );
+                    } finally {
+                      setOnboardingSaving(false);
+                    }
                   }}
                   className="px-7 py-3 rounded-full bg-[#7C3AED] disabled:opacity-40 hover:bg-[#6D28D9] text-sm font-semibold text-white cursor-pointer"
                 >
-                  Continue ({profile.interests.length}/3 min)
+                  {onboardingSaving ? 'Saving...' : `Continue (${profile.interests.length}/3 min)`}
                 </button>
               </div>
             </div>
@@ -2363,28 +2394,44 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                 ))}
               </div>
 
+              {onboardingStepError && <p className="text-sm text-rose-400">{onboardingStepError}</p>}
+
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
-                  onClick={() => setOnboardingStep('interests')}
+                  onClick={() => {
+                    setOnboardingStepError('');
+                    setOnboardingStep('interests');
+                  }}
                   className="text-sm text-zinc-400 hover:text-white cursor-pointer"
                 >
                   Back
                 </button>
                 <button
                   type="button"
+                  disabled={onboardingSaving}
                   onClick={async () => {
-                    await saveUserAccount(
-                      firebaseUser.uid,
-                      firebaseUser.email || '',
-                      profile,
-                      activeGroupId
-                    );
-                    setOnboardingStep('preferences');
+                    setOnboardingStepError('');
+                    setOnboardingSaving(true);
+                    try {
+                      await saveUserAccount(
+                        firebaseUser.uid,
+                        firebaseUser.email || '',
+                        profile,
+                        activeGroupId
+                      );
+                      setOnboardingStep('preferences');
+                    } catch (err) {
+                      setOnboardingStepError(
+                        err instanceof Error ? err.message : 'Could not save vibe quiz. Please retry.'
+                      );
+                    } finally {
+                      setOnboardingSaving(false);
+                    }
                   }}
-                  className="px-7 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-sm font-semibold text-white cursor-pointer"
+                  className="px-7 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-sm font-semibold text-white cursor-pointer"
                 >
-                  Save Vibe &amp; Continue
+                  {onboardingSaving ? 'Saving...' : 'Save Vibe & Continue'}
                 </button>
               </div>
             </div>
@@ -2498,28 +2545,44 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                 </div>
               </div>
 
+              {onboardingStepError && <p className="text-sm text-rose-400">{onboardingStepError}</p>}
+
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
-                  onClick={() => setOnboardingStep('vibe')}
+                  onClick={() => {
+                    setOnboardingStepError('');
+                    setOnboardingStep('vibe');
+                  }}
                   className="text-sm text-zinc-400 hover:text-white cursor-pointer"
                 >
                   Back
                 </button>
                 <button
                   type="button"
+                  disabled={onboardingSaving}
                   onClick={async () => {
-                    await saveUserAccount(
-                      firebaseUser.uid,
-                      firebaseUser.email || '',
-                      profile,
-                      activeGroupId
-                    );
-                    setOnboardingStep('location');
+                    setOnboardingStepError('');
+                    setOnboardingSaving(true);
+                    try {
+                      await saveUserAccount(
+                        firebaseUser.uid,
+                        firebaseUser.email || '',
+                        profile,
+                        activeGroupId
+                      );
+                      setOnboardingStep('location');
+                    } catch (err) {
+                      setOnboardingStepError(
+                        err instanceof Error ? err.message : 'Could not save preferences. Please retry.'
+                      );
+                    } finally {
+                      setOnboardingSaving(false);
+                    }
                   }}
-                  className="px-7 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-sm font-semibold text-white cursor-pointer"
+                  className="px-7 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-sm font-semibold text-white cursor-pointer"
                 >
-                  Continue
+                  {onboardingSaving ? 'Saving...' : 'Continue'}
                 </button>
               </div>
             </div>
@@ -2561,30 +2624,46 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                 {geoNotice && <p className="text-xs text-[#D8B4FE]">{geoNotice}</p>}
               </div>
 
+              {onboardingStepError && <p className="text-sm text-rose-400">{onboardingStepError}</p>}
+
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"
-                  onClick={() => setOnboardingStep('preferences')}
+                  onClick={() => {
+                    setOnboardingStepError('');
+                    setOnboardingStep('preferences');
+                  }}
                   className="text-sm text-zinc-400 hover:text-white cursor-pointer"
                 >
                   Back
                 </button>
                 <button
                   type="button"
+                  disabled={onboardingSaving}
                   onClick={async () => {
-                    const updated = {...profile, locationGranted: true};
-                    setProfile(updated);
-                    await saveUserAccount(
-                      firebaseUser.uid,
-                      firebaseUser.email || '',
-                      updated,
-                      activeGroupId
-                    );
-                    setOnboardingStep('verification');
+                    setOnboardingStepError('');
+                    setOnboardingSaving(true);
+                    try {
+                      const updated = {...profile, locationGranted: true};
+                      setProfile(updated);
+                      await saveUserAccount(
+                        firebaseUser.uid,
+                        firebaseUser.email || '',
+                        updated,
+                        activeGroupId
+                      );
+                      setOnboardingStep('verification');
+                    } catch (err) {
+                      setOnboardingStepError(
+                        err instanceof Error ? err.message : 'Could not save location zone. Please retry.'
+                      );
+                    } finally {
+                      setOnboardingSaving(false);
+                    }
                   }}
-                  className="px-7 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-sm font-semibold text-white cursor-pointer"
+                  className="px-7 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-60 text-sm font-semibold text-white cursor-pointer"
                 >
-                  Confirm Approximate Zone
+                  {onboardingSaving ? 'Saving...' : 'Confirm Approximate Zone'}
                 </button>
               </div>
             </div>
