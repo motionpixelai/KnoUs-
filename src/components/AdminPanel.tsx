@@ -382,10 +382,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               type="button"
               disabled={adminAuthBusy}
               onClick={async () => {
+                const loginPromise = signInWithGoogleResilient();
                 setAdminAuthError('');
                 setAdminAuthBusy(true);
                 try {
-                  await signInWithGoogleResilient();
+                  await loginPromise;
                 } catch (err) {
                   setAdminAuthError(formatAuthError(err));
                 } finally {

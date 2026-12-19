@@ -186,7 +186,7 @@ const TEXT = {
     verifyTitle: 'Identity & Safety Verification',
     verifyFeeTitle: 'Identity & Safety Verification Fee — $2.99',
     verifyFeeNote:
-      'This fee is charged to complete your identity verification process and enable access to KnoUs’s verified member community. This fee is non-refundable. (Live card checkout is deferred in this phase.)',
+      'This one-time fee is processed securely via Dodo Payments to complete your 18+ identity & safety check and unlock KnoUs’s verified member community. This fee is non-refundable.',
     verifiedTitle: 'Your identity is verified',
     verifiedSub: 'You are now part of the verified KnoUs community.',
     hello: 'Hello',
@@ -213,7 +213,7 @@ const TEXT = {
     verifyTitle: 'पहचान एवं सुरक्षा सत्यापन',
     verifyFeeTitle: 'पहचान एवं सुरक्षा सत्यापन शुल्क — $2.99',
     verifyFeeNote:
-      'यह शुल्क आपकी पहचान सत्यापन प्रक्रिया को पूरा करने और KnoUs के सुरक्षित सदस्य समुदाय तक पहुंच सक्षम करने के लिए लिया जाता है। यह शुल्क वापसी योग्य नहीं है। (अभी ऑनलाइन पेमेंट गेटवे अस्थायी रूप से रोका गया है।)',
+      'यह एक बार का शुल्क Dodo Payments के माध्यम से सुरक्षित रूप से लिया जाता है ताकि आपकी १८+ पहचान और सुरक्षा जांच पूरी हो सके और KnoUs का सत्यापित समुदाय अनलॉक हो सके। यह शुल्क वापसी योग्य नहीं है।',
     verifiedTitle: 'आपकी पहचान सत्यापित है',
     verifiedSub: 'अब आप KnoUs के सत्यापित समुदाय का हिस्सा हैं।',
     hello: 'नमस्ते',
@@ -1435,15 +1435,18 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
+                if (!appealMessage.trim()) return;
                 setAppealBusy(true);
                 try {
                   await submitAccountAppeal(
                     firebaseUser.uid,
                     firebaseUser.email || '',
                     profile.name,
-                    appealMessage
+                    appealMessage.trim()
                   );
                   setAppealSent(true);
+                } catch {
+                  // Keep appeal form editable if network error occurs
                 } finally {
                   setAppealBusy(false);
                 }
@@ -1743,9 +1746,15 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
   const completeVerificationRecord = async (sourceProfile: UserProfile) => {
     stopCameraStream();
     setVerifyingProgress(true);
+    setDiditNotice('');
     try {
       const sessionToken =
         sourceProfile.verificationSessionId || `ver_${firebaseUser.uid.slice(0, 6)}_${Date.now()}`;
+      const todayLabel = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
       const updated: UserProfile = {
         ...sourceProfile,
         avatarUrl: sanitizeAvatarUrl(sourceProfile.avatarUrl),
@@ -1757,7 +1766,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
       await ensureStarterReceipt(firebaseUser.uid);
       await createBillingReceipt(firebaseUser.uid, {
         id: 'rcpt-verify',
-        dateLabel: 'Dec 16, 2026',
+        dateLabel: todayLabel,
         label: 'Identity & Safety Verification Fee',
         amount: '$2.99',
         status: 'Paid',
@@ -1774,14 +1783,22 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
         sessionId: sessionToken,
       }).catch(() => {});
       setProfile(updated);
+      setDiditStatusLabel('Verified 18+');
       setOnboardingStep('verified');
+    } catch (err) {
+      setDiditNotice(err instanceof Error ? err.message : 'Could not save verification record.');
     } finally {
       setVerifyingProgress(false);
     }
   };
 
   const handleCompleteVerification = async () => {
+    if (calculateAge(profile.dob) < 18) {
+      setDiditNotice('KnoUs is strictly 18+. Your Date of Birth indicates you are under 18.');
+      return;
+    }
     if (!confirmIdAge || !confirmIdName) {
+      setDiditNotice('Please confirm both 18+ age and ID checkboxes before completing verification.');
       return;
     }
     await completeVerificationRecord(profile);
@@ -2680,101 +2697,25 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                     {t.verifyTitle}
                   </h2>
                   <p className="text-sm text-zinc-300">
-                    Confirm your ID document type, adult eligibility, and optional live selfie
-                    presence check. Raw photos or ID files are never stored in Firestore.
+                    Confirm your ID document type, 18+ eligibility, live selfie presence check, and
+                    the one-time $2.99 safety check. Raw photos or ID files are never stored.
                   </p>
                 </div>
               </div>
 
-              {/* KnoUs Secure Biometric & ID Verification Engine */}
-              <div className="p-5 rounded-2xl bg-[#0B0B0D] border border-[#7C3AED]/40 space-y-4">
+              <div className="p-4 rounded-2xl bg-purple-950/35 border border-purple-500/30 text-xs text-purple-200 space-y-1.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wider text-[#D8B4FE]">
-                      KnoUs Secure Biometric & ID Verification Engine
-                    </p>
-                    <p className="text-sm font-bold text-white mt-0.5">
-                      {profile.verified ? '✓ Verified 18+ Platonic Shield Active' : 'Step 2: Secure 18+ Verification Scan'}
-                    </p>
-                  </div>
+                  <p className="font-semibold text-white">🔒 Zero-Storage Privacy Guarantee</p>
                   {diditStatusLabel && (
-                    <span className="text-xs font-mono font-semibold text-emerald-400">
+                    <span className="font-mono font-semibold text-emerald-400">
                       Status: {diditStatusLabel}
                     </span>
                   )}
                 </div>
-
-                <div className="p-4 rounded-xl bg-[#141418] border border-white/10 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-wider text-[#D8B4FE]">
-                        Step 1: Verification Fee ($2.99 USD)
-                      </p>
-                      <p className="text-sm font-bold text-white mt-0.5">
-                        {profile.verificationPaid ? '✓ $2.99 Verification Fee Paid' : 'Payment Required ($2.99 via Dodo Payments)'}
-                      </p>
-                    </div>
-                    {profile.verificationPaid ? (
-                      <span className="text-xs font-semibold px-3 py-1 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-500/30">
-                        Paid ✓
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={dodoBusy}
-                        onClick={() => handleStartDodoCheckout('verification')}
-                        className="px-4 py-2.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-xs font-semibold text-white cursor-pointer"
-                      >
-                        {dodoBusy ? 'Opening Dodo Checkout...' : 'Pay $2.99 via Dodo'}
-                      </button>
-                    )}
-                  </div>
-                  {dodoCheckoutUrl && (
-                    <div className="p-3 rounded-lg bg-black/50 border border-white/15 space-y-2">
-                      <p className="text-xs text-zinc-300">Dodo Checkout Session Ready:</p>
-                      <div className="flex flex-wrap gap-2">
-                        <a
-                          href={dodoCheckoutUrl}
-                          target={typeof window !== 'undefined' && window.self !== window.top ? '_blank' : '_self'}
-                          rel="noreferrer"
-                          className="px-3 py-1.5 rounded-lg bg-white text-[#111114] text-xs font-semibold hover:bg-zinc-200"
-                        >
-                          Open Dodo Payment Window ↗
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => handleVerifyDodoCheckout()}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 cursor-pointer"
-                        >
-                          Confirm Payment Status ✓
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="p-3 rounded-xl bg-purple-950/40 border border-purple-500/30 text-xs text-purple-200 space-y-1">
-                  <p className="font-semibold text-white flex items-center gap-1.5">
-                    <span>🔒</span>
-                    <span>Absolute Privacy Guarantee</span>
-                  </p>
-                  <p className="leading-relaxed">
-                    KnoUs never stores, logs, or transmits your government ID document files, photos, or raw biometric data. We only keep your cryptographic verification result badge to secure 18+ platonic community meetups.
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    disabled={diditBusy || !profile.verificationPaid}
-                    onClick={handleRunNativeVerification}
-                    className="px-5 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
-                  >
-                    {diditBusy ? 'Running Secure Scan...' : profile.verificationPaid ? 'Run Secure 18+ Verification Scan' : 'Complete $2.99 Payment First'}
-                  </button>
-                </div>
-
-                {diditNotice && <p className="text-xs text-[#D8B4FE] leading-relaxed">{diditNotice}</p>}
+                <p className="leading-relaxed">
+                  KnoUs never stores, logs, or transmits your government ID files or raw camera
+                  frames. Only your 18+ verified badge and non-PII session ID are saved.
+                </p>
               </div>
 
               <div className="grid sm:grid-cols-2 gap-4">
@@ -2900,6 +2841,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                 </label>
               </div>
 
+              {/* Single Consolidated $2.99 Verification Payment Box */}
               <div className="p-6 rounded-2xl bg-[#0B0B0D] border border-[#7C3AED]/40 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-display text-lg font-bold text-white">
@@ -2914,7 +2856,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                       ? '✓ Paid ($2.99 Confirmed)'
                       : integrationStatus?.dodoConfigured
                       ? `Dodo Payments (${integrationStatus.dodoMode === 'live' ? 'Live' : 'Test Mode'})`
-                      : 'Dodo Payments Ready · Needs Secrets'}
+                      : 'Dodo Payments Ready'}
                   </span>
                 </div>
                 <p className="text-sm text-zinc-300 leading-relaxed">{t.verifyFeeNote}</p>
@@ -2925,7 +2867,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                       type="button"
                       disabled={dodoBusy}
                       onClick={() => handleStartDodoCheckout('verification')}
-                      className="px-4 py-2.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
+                      className="px-5 py-2.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-xs font-semibold text-white cursor-pointer"
                     >
                       {dodoBusy ? 'Creating Checkout...' : 'Pay $2.99 via Dodo Payments'}
                     </button>
@@ -2942,14 +2884,14 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                       </a>
                     )}
 
-                    {(dodoSessionId || profile.dodoLastSessionId) && (
+                    {(dodoSessionId || dodoPaymentId || dodoReturnSubId || profile.dodoLastSessionId) && (
                       <button
                         type="button"
                         disabled={dodoBusy}
                         onClick={() => handleVerifyDodoCheckout()}
                         className="px-4 py-2.5 rounded-full border border-white/20 text-xs font-semibold text-white hover:bg-white/10 cursor-pointer"
                       >
-                        Confirm Payment Status
+                        {dodoBusy ? 'Checking Status...' : 'Confirm Payment Status'}
                       </button>
                     )}
                   </div>
@@ -2958,9 +2900,12 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                 {dodoNotice && (
                   <p className="text-xs text-[#D8B4FE] leading-relaxed">{dodoNotice}</p>
                 )}
+                {diditNotice && (
+                  <p className="text-xs text-amber-300 leading-relaxed">{diditNotice}</p>
+                )}
               </div>
 
-              <div className="flex items-center justify-between pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                 <button
                   type="button"
                   onClick={() => {
@@ -2975,20 +2920,25 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                   type="button"
                   disabled={
                     verifyingProgress ||
+                    diditBusy ||
                     !confirmIdAge ||
                     !confirmIdName ||
                     (Boolean(integrationStatus?.dodoConfigured) && !profile.verificationPaid)
                   }
-                  onClick={handleCompleteVerification}
+                  onClick={() =>
+                    profile.livenessChecked && profile.verificationPaid
+                      ? handleRunNativeVerification()
+                      : handleCompleteVerification()
+                  }
                   className="px-7 py-3.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-sm font-semibold text-white cursor-pointer"
                 >
-                  {verifyingProgress
+                  {verifyingProgress || diditBusy
                     ? 'Saving Verified Profile...'
                     : profile.verificationPaid
-                    ? 'Complete Verification ($2.99 Paid)'
+                    ? 'Complete 18+ Verification ✓'
                     : integrationStatus?.dodoConfigured
                     ? 'Pay $2.99 Above to Complete Verification'
-                    : 'Complete Verification (Add Dodo Secrets for Live Pay)'}
+                    : 'Complete 18+ Verification'}
                 </button>
               </div>
             </div>
@@ -5383,7 +5333,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                   </button>
                 </div>
 
-                {(dodoCheckoutUrl || dodoSessionId || dodoNotice) && (
+                {(dodoCheckoutUrl || dodoSessionId || dodoPaymentId || dodoReturnSubId || dodoNotice) && (
                   <div className="p-4 rounded-xl bg-[#F6F6F9] border border-zinc-200 space-y-3">
                     {dodoNotice && (
                       <p className="text-xs font-semibold text-[#111114]">{dodoNotice}</p>
@@ -5408,7 +5358,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                           <ExternalLink className="w-3.5 h-3.5" />
                         </a>
                       )}
-                      {(dodoSessionId || profile.dodoLastSessionId) && (
+                      {(dodoSessionId || dodoPaymentId || dodoReturnSubId || profile.dodoLastSessionId) && (
                         <button
                           type="button"
                           disabled={dodoBusy}
@@ -5478,16 +5428,21 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
               <form
                 onSubmit={async (e) => {
                   e.preventDefault();
+                  if (!reportDetails.trim()) return;
                   const targetMember = groupMembers.find((m) => m.id === reportTargetId);
-                  await createSafetyReport(
-                    firebaseUser.uid,
-                    reportTargetId || 'unknown',
-                    targetMember?.firstName || 'Group Member',
-                    reportCategory,
-                    reportDetails
-                  );
-                  setReportSubmitted(true);
-                  setReportDetails('');
+                  try {
+                    await createSafetyReport(
+                      firebaseUser.uid,
+                      reportTargetId || 'unknown',
+                      targetMember?.firstName || 'Group Member',
+                      reportCategory,
+                      reportDetails.trim()
+                    );
+                    setReportSubmitted(true);
+                    setReportDetails('');
+                  } catch {
+                    // Keep input editable on error
+                  }
                 }}
                 className="p-6 rounded-2xl bg-white border border-zinc-200 space-y-4"
               >
@@ -5958,7 +5913,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                         </div>
                       </div>
                       <input
-                        type="url"
+                        type="text"
                         value={
                           profile.avatarUrl.startsWith('data:') ? '' : profile.avatarUrl
                         }
@@ -6364,8 +6319,19 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                       onSubmit={async (e) => {
                         e.preventDefault();
                         if (!reportDetails.trim()) return;
-                        setReportSubmitted(true);
-                        await createSafetyReport(firebaseUser.uid, 'admin_team', 'KnoUs Trust & Safety', reportCategory, reportDetails);
+                        try {
+                          await createSafetyReport(
+                            firebaseUser.uid,
+                            'admin_team',
+                            'KnoUs Trust & Safety',
+                            reportCategory,
+                            reportDetails.trim()
+                          );
+                          setReportSubmitted(true);
+                          setReportDetails('');
+                        } catch {
+                          // Keep details editable if submission fails
+                        }
                       }}
                       className="space-y-3 text-xs"
                     >
@@ -6373,7 +6339,10 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                         <label className="block text-zinc-400 mb-1">Complaint Category</label>
                         <select
                           value={reportCategory}
-                          onChange={(e) => setReportCategory(e.target.value)}
+                          onChange={(e) => {
+                            setReportCategory(e.target.value);
+                            setReportSubmitted(false);
+                          }}
                           className="w-full px-3 py-2.5 rounded-xl bg-black border border-white/15 text-white"
                         >
                           <option value="Inappropriate Behavior">Inappropriate Behavior</option>
@@ -6387,14 +6356,17 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                         <textarea
                           rows={3}
                           value={reportDetails}
-                          onChange={(e) => setReportDetails(e.target.value)}
+                          onChange={(e) => {
+                            setReportDetails(e.target.value);
+                            if (reportSubmitted) setReportSubmitted(false);
+                          }}
                           placeholder="Describe your issue or complaint in detail..."
                           className="w-full px-3 py-2.5 rounded-xl bg-black border border-white/15 text-white"
                         />
                       </div>
                       <button
                         type="submit"
-                        disabled={reportSubmitted}
+                        disabled={reportSubmitted || !reportDetails.trim()}
                         className="px-5 py-2.5 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-white font-semibold cursor-pointer"
                       >
                         {reportSubmitted ? 'Complaint Filed Successfully ✓' : 'Submit Formal Complaint'}
@@ -6425,11 +6397,11 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          if (window.confirm('Are you sure you want to leave your active meetup circle?')) {
-                            await leaveCurrentGroup(firebaseUser.uid, activeGroupId);
-                            setActiveGroupId('');
-                            setLiveGroup(null);
-                          }
+                          if (!activeGroupId) return;
+                          await leaveCurrentGroup(activeGroupId, firebaseUser.uid);
+                          setActiveGroupId('');
+                          setLiveGroup(null);
+                          setProfile((p) => ({...p, leftGroup: true, activeGroupId: ''}));
                         }}
                         className="px-4 py-2.5 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
                       >

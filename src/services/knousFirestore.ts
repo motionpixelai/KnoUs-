@@ -1,6 +1,7 @@
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -263,6 +264,83 @@ export async function fetchUserAccount(
   }
 }
 
+const ALLOWED_USER_KEYS = new Set([
+  'uid',
+  'email',
+  'firstName',
+  'dob',
+  'gender',
+  'city',
+  'language',
+  'avatarUrl',
+  'interests',
+  'vibeTags',
+  'selectedSlot',
+  'agePreference',
+  'distanceKm',
+  'groupMode',
+  'locationGranted',
+  'areaLabel',
+  'approxLat',
+  'approxLng',
+  'verified',
+  'verificationPaid',
+  'verificationMethod',
+  'verificationCountry',
+  'verificationSessionId',
+  'livenessChecked',
+  'reliabilityScore',
+  'meetupsAttended',
+  'noShowCount',
+  'isCityHost',
+  'referredByCode',
+  'membershipPlan',
+  'nextBillingDate',
+  'membershipCancelled',
+  'dodoSubscriptionId',
+  'dodoLastSessionId',
+  'singlePassCredits',
+  'singlePassRefundable',
+  'monthlyMeetupsUsed',
+  'monthlyMeetupLimit',
+  'lastPaymentId',
+  'lastPaymentPlan',
+  'refundedAmountLabel',
+  'showUpStreak',
+  'vibeCompliments',
+  'blockedMemberIds',
+  'accountStatus',
+  'createdAt',
+  'updatedAt',
+]);
+
+const ALLOWED_MEMBER_PROFILE_KEYS = new Set([
+  'uid',
+  'firstName',
+  'ageBracket',
+  'approxAge',
+  'gender',
+  'city',
+  'areaLabel',
+  'approxLat',
+  'approxLng',
+  'language',
+  'avatarUrl',
+  'interests',
+  'vibeTags',
+  'selectedSlot',
+  'groupMode',
+  'verified',
+  'reliabilityScore',
+  'meetupsAttended',
+  'noShowCount',
+  'isCityHost',
+  'accountStatus',
+  'activeGroupId',
+  'isSeeded',
+  'updatedAt',
+]);
+
 export async function saveUserAccount(
   uid: string,
   email: string,
@@ -273,69 +351,69 @@ export async function saveUserAccount(
   const pubRef = doc(db, 'memberProfiles', uid);
   const userPath = `users/${uid}`;
 
+  const sanitizedInterests = profile.interests
+    .map((i) => cleanStr(i, 40))
+    .filter(Boolean)
+    .slice(0, 20);
+  const sanitizedVibes = profile.vibeTags
+    .map((v) => cleanStr(v, 40))
+    .filter(Boolean)
+    .slice(0, 10);
+  const sanitizedBlocks = profile.blockedMemberIds
+    .map((b) => cleanStr(b, 128))
+    .filter(Boolean)
+    .slice(0, 50);
+
+  // Privacy rounding: 2 decimal places (~1.1 km zone), never exact GPS
+  const approxLat = Math.round((Number(profile.approxLat) || 30.27) * 100) / 100;
+  const approxLng = Math.round((Number(profile.approxLng) || -97.74) * 100) / 100;
+
+  const commonUserFields = {
+    firstName: cleanStr(profile.name, 40, 'Member'),
+    dob: cleanStr(profile.dob, 20, '1997-06-14'),
+    gender: cleanStr(profile.gender, 30, 'Prefer not to say'),
+    city: cleanStr(profile.city, 60, 'Austin, Texas'),
+    language: cleanStr(profile.language, 50, 'English'),
+    avatarUrl: sanitizeImageOrDataUrl(profile.avatarUrl, 65000),
+    interests: sanitizedInterests,
+    vibeTags: sanitizedVibes,
+    selectedSlot: cleanStr(profile.selectedSlot, 60, 'Sat 10:30 AM · Morning Coffee & Walk'),
+    agePreference: cleanStr(profile.agePreference, 30, '±6 years'),
+    distanceKm: Math.min(100, Math.max(1, Number(profile.distanceKm) || 10)),
+    groupMode: profile.groupMode,
+    locationGranted: Boolean(profile.locationGranted),
+    areaLabel: cleanStr(profile.areaLabel, 120, 'Central Zone'),
+    approxLat,
+    approxLng,
+    verified: Boolean(profile.verified),
+    verificationPaid: Boolean(profile.verificationPaid),
+    verificationMethod: cleanStr(profile.verificationMethod, 40, 'Passport'),
+    verificationCountry: cleanStr(profile.verificationCountry, 60, 'United States'),
+    verificationSessionId: cleanStr(profile.verificationSessionId, 80, ''),
+    livenessChecked: Boolean(profile.livenessChecked),
+    referredByCode: cleanStr(profile.referredByCode || '', 40, ''),
+    membershipPlan: profile.membershipPlan,
+    nextBillingDate: cleanStr(profile.nextBillingDate, 30, 'Jan 16, 2027'),
+    membershipCancelled: Boolean(profile.membershipCancelled),
+    dodoSubscriptionId: cleanStr(profile.dodoSubscriptionId || '', 128, ''),
+    dodoLastSessionId: cleanStr(profile.dodoLastSessionId || '', 128, ''),
+    singlePassCredits: Math.max(0, Math.min(10, Number(profile.singlePassCredits) || 0)),
+    singlePassRefundable: Boolean(profile.singlePassRefundable),
+    monthlyMeetupsUsed: Math.max(0, Math.min(10, Number(profile.monthlyMeetupsUsed) || 0)),
+    monthlyMeetupLimit: Math.max(1, Math.min(10, Number(profile.monthlyMeetupLimit) || 3)),
+    lastPaymentId: cleanStr(profile.lastPaymentId || '', 128, ''),
+    lastPaymentPlan: profile.lastPaymentPlan || '',
+    refundedAmountLabel: cleanStr(profile.refundedAmountLabel || '', 30, ''),
+    showUpStreak: Math.max(0, Math.min(500, Number(profile.showUpStreak) || 0)),
+    vibeCompliments: Array.isArray(profile.vibeCompliments)
+      ? profile.vibeCompliments.map((c) => cleanStr(c, 50)).filter(Boolean).slice(0, 12)
+      : [],
+    blockedMemberIds: sanitizedBlocks,
+    updatedAt: serverTimestamp(),
+  };
+
   try {
     const existingSnap = await getDoc(userRef);
-    const sanitizedInterests = profile.interests
-      .map((i) => cleanStr(i, 40))
-      .filter(Boolean)
-      .slice(0, 20);
-    const sanitizedVibes = profile.vibeTags
-      .map((v) => cleanStr(v, 40))
-      .filter(Boolean)
-      .slice(0, 10);
-    const sanitizedBlocks = profile.blockedMemberIds
-      .map((b) => cleanStr(b, 128))
-      .filter(Boolean)
-      .slice(0, 50);
-
-    // Privacy rounding: 2 decimal places (~1.1 km zone), never exact GPS
-    const approxLat = Math.round((Number(profile.approxLat) || 30.27) * 100) / 100;
-    const approxLng = Math.round((Number(profile.approxLng) || -97.74) * 100) / 100;
-
-    const commonUserFields = {
-      firstName: cleanStr(profile.name, 40, 'Member'),
-      dob: cleanStr(profile.dob, 20, '1997-06-14'),
-      gender: cleanStr(profile.gender, 30, 'Prefer not to say'),
-      city: cleanStr(profile.city, 60, 'Austin, Texas'),
-      language: cleanStr(profile.language, 50, 'English'),
-      avatarUrl: sanitizeImageOrDataUrl(profile.avatarUrl, 65000),
-      interests: sanitizedInterests,
-      vibeTags: sanitizedVibes,
-      selectedSlot: cleanStr(profile.selectedSlot, 60, 'Sat 10:30 AM · Morning Coffee & Walk'),
-      agePreference: cleanStr(profile.agePreference, 30, '±6 years'),
-      distanceKm: Math.min(100, Math.max(1, Number(profile.distanceKm) || 10)),
-      groupMode: profile.groupMode,
-      locationGranted: Boolean(profile.locationGranted),
-      areaLabel: cleanStr(profile.areaLabel, 120, 'Central Zone'),
-      approxLat,
-      approxLng,
-      verified: Boolean(profile.verified),
-      verificationPaid: Boolean(profile.verificationPaid),
-      verificationMethod: cleanStr(profile.verificationMethod, 40, 'Passport'),
-      verificationCountry: cleanStr(profile.verificationCountry, 60, 'United States'),
-      verificationSessionId: cleanStr(profile.verificationSessionId, 80, ''),
-      livenessChecked: Boolean(profile.livenessChecked),
-      referredByCode: cleanStr(profile.referredByCode || '', 40, ''),
-      membershipPlan: profile.membershipPlan,
-      nextBillingDate: cleanStr(profile.nextBillingDate, 30, 'Jan 16, 2027'),
-      membershipCancelled: Boolean(profile.membershipCancelled),
-      dodoSubscriptionId: cleanStr(profile.dodoSubscriptionId || '', 128, ''),
-      dodoLastSessionId: cleanStr(profile.dodoLastSessionId || '', 128, ''),
-      singlePassCredits: Math.max(0, Math.min(10, Number(profile.singlePassCredits) || 0)),
-      singlePassRefundable: Boolean(profile.singlePassRefundable),
-      monthlyMeetupsUsed: Math.max(0, Math.min(10, Number(profile.monthlyMeetupsUsed) || 0)),
-      monthlyMeetupLimit: Math.max(1, Math.min(10, Number(profile.monthlyMeetupLimit) || 3)),
-      lastPaymentId: cleanStr(profile.lastPaymentId || '', 128, ''),
-      lastPaymentPlan: profile.lastPaymentPlan || '',
-      refundedAmountLabel: cleanStr(profile.refundedAmountLabel || '', 30, ''),
-      showUpStreak: Math.max(0, Math.min(500, Number(profile.showUpStreak) || 0)),
-      vibeCompliments: Array.isArray(profile.vibeCompliments)
-        ? profile.vibeCompliments.map((c) => cleanStr(c, 50)).filter(Boolean).slice(0, 12)
-        : [],
-      blockedMemberIds: sanitizedBlocks,
-      updatedAt: serverTimestamp(),
-    };
-
     if (!existingSnap.exists()) {
       await setDoc(userRef, {
         uid,
@@ -349,30 +427,45 @@ export async function saveUserAccount(
         createdAt: serverTimestamp(),
       });
     } else {
-      await updateDoc(userRef, commonUserFields);
+      const existingData = existingSnap.data();
+      const patch: Record<string, unknown> = {...commonUserFields};
+      Object.keys(existingData).forEach((key) => {
+        if (!ALLOWED_USER_KEYS.has(key)) {
+          patch[key] = deleteField();
+        }
+      });
+      if (!existingData.uid) patch.uid = uid;
+      if (!existingData.email) patch.email = cleanStr(email, 160, 'member@knous.app');
+      if (!existingData.accountStatus) patch.accountStatus = 'active';
+      if (!existingData.createdAt) patch.createdAt = serverTimestamp();
+      await updateDoc(userRef, patch);
     }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, userPath);
+  }
 
+  const publicPayload = {
+    firstName: commonUserFields.firstName,
+    ageBracket: computeAgeBracket(commonUserFields.dob),
+    approxAge: computeExactAge(commonUserFields.dob),
+    gender: commonUserFields.gender,
+    city: commonUserFields.city,
+    areaLabel: commonUserFields.areaLabel,
+    approxLat,
+    approxLng,
+    language: commonUserFields.language,
+    avatarUrl: commonUserFields.avatarUrl,
+    interests: sanitizedInterests,
+    vibeTags: sanitizedVibes,
+    selectedSlot: commonUserFields.selectedSlot,
+    groupMode: commonUserFields.groupMode,
+    verified: commonUserFields.verified,
+    activeGroupId: cleanStr(activeGroupId, 128, ''),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
     const pubSnap = await getDoc(pubRef);
-    const publicPayload = {
-      firstName: commonUserFields.firstName,
-      ageBracket: computeAgeBracket(commonUserFields.dob),
-      approxAge: computeExactAge(commonUserFields.dob),
-      gender: commonUserFields.gender,
-      city: commonUserFields.city,
-      areaLabel: commonUserFields.areaLabel,
-      approxLat,
-      approxLng,
-      language: commonUserFields.language,
-      avatarUrl: commonUserFields.avatarUrl,
-      interests: sanitizedInterests,
-      vibeTags: sanitizedVibes,
-      selectedSlot: commonUserFields.selectedSlot,
-      groupMode: commonUserFields.groupMode,
-      verified: commonUserFields.verified,
-      activeGroupId: cleanStr(activeGroupId, 128, ''),
-      updatedAt: serverTimestamp(),
-    };
-
     if (!pubSnap.exists()) {
       await setDoc(pubRef, {
         uid,
@@ -384,9 +477,22 @@ export async function saveUserAccount(
         accountStatus: 'active',
       });
     } else {
-      await updateDoc(pubRef, publicPayload);
+      const existingPub = pubSnap.data();
+      const pubPatch: Record<string, unknown> = {...publicPayload};
+      Object.keys(existingPub).forEach((key) => {
+        if (!ALLOWED_MEMBER_PROFILE_KEYS.has(key)) {
+          pubPatch[key] = deleteField();
+        }
+      });
+      if (!existingPub.uid) pubPatch.uid = uid;
+      if (!existingPub.accountStatus) pubPatch.accountStatus = 'active';
+      await updateDoc(pubRef, pubPatch);
     }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `memberProfiles/${uid}`);
+  }
 
+  try {
     const showRef = doc(db, 'memberShowcases', uid);
     const showSnap = await getDoc(showRef);
     if (showSnap.exists()) {
@@ -403,7 +509,7 @@ export async function saveUserAccount(
       });
     }
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, userPath);
+    handleFirestoreError(err, OperationType.WRITE, `memberShowcases/${uid}`);
   }
 }
 
@@ -472,6 +578,11 @@ export async function markAllNotificationsRead(uid: string, notifIds: string[]):
 
 export async function ensureStarterReceipt(uid: string): Promise<void> {
   const rcptId = 'rcpt-100';
+  const todayLabel = new Date().toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
   try {
     const ref = doc(db, 'users', uid, 'receipts', rcptId);
     const snap = await getDoc(ref);
@@ -479,7 +590,7 @@ export async function ensureStarterReceipt(uid: string): Promise<void> {
       await setDoc(ref, {
         id: rcptId,
         uid,
-        dateLabel: 'Dec 16, 2026',
+        dateLabel: todayLabel,
         label: 'First Verified Group Meetup',
         amount: '$0.00',
         status: 'Complimentary',
@@ -504,6 +615,11 @@ export async function createBillingReceipt(
   }
 ): Promise<void> {
   const rcptId = cleanStr(receipt.id || `rcpt-${Date.now()}`, 128);
+  const todayLabel = new Date().toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
   try {
     const ref = doc(db, 'users', uid, 'receipts', rcptId);
     const existing = await getDoc(ref);
@@ -511,7 +627,7 @@ export async function createBillingReceipt(
     await setDoc(ref, {
       id: rcptId,
       uid,
-      dateLabel: cleanStr(receipt.dateLabel, 40, 'Dec 16, 2026'),
+      dateLabel: cleanStr(receipt.dateLabel, 40, todayLabel),
       label: cleanStr(receipt.label, 100, 'KnoUs Pass'),
       amount: cleanStr(receipt.amount, 20, '$0.00'),
       status: receipt.status,
@@ -1695,7 +1811,10 @@ export function formatUserNotifications(
         data.category === 'group' ||
         data.category === 'venue' ||
         data.category === 'connection' ||
-        data.category === 'safety'
+        data.category === 'safety' ||
+        data.category === 'club' ||
+        data.category === 'referral' ||
+        data.category === 'host'
           ? data.category
           : 'group',
       read: Boolean(data.read),
@@ -3328,13 +3447,6 @@ export async function adminRemoveMemberFromGroup(
     if (grpSnap.exists()) {
       await updateDoc(doc(db, 'groups', groupId), {
         memberCount: Math.max(1, currentCount - 1),
-        updatedAt: serverTimestamp(),
-      });
-    }
-    const usrSnap = await getDoc(doc(db, 'users', memberUid));
-    if (usrSnap.exists() && usrSnap.data().activeGroupId === groupId) {
-      await updateDoc(doc(db, 'users', memberUid), {
-        activeGroupId: '',
         updatedAt: serverTimestamp(),
       });
     }

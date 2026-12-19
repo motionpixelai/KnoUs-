@@ -593,8 +593,8 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(userId) && isValidUserAccount(incoming()) &&
-        incoming().uid == existing().uid &&
-        incoming().createdAt == existing().createdAt &&
+        (!('uid' in existing()) || incoming().uid == existing().uid) &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time && (
           isAdmin() || (
             isOwner(userId) &&
@@ -611,7 +611,7 @@ service cloud.firestore {
               'dodoSubscriptionId', 'dodoLastSessionId',
               'singlePassCredits', 'singlePassRefundable', 'monthlyMeetupsUsed', 'monthlyMeetupLimit',
               'lastPaymentId', 'lastPaymentPlan', 'refundedAmountLabel', 'showUpStreak', 'vibeCompliments',
-              'blockedMemberIds', 'updatedAt'
+              'blockedMemberIds', 'activeGroupId', 'updatedAt'
             ])
           )
         );
