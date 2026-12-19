@@ -1,5 +1,5 @@
 import React, {useEffect, useMemo, useRef, useState} from 'react';
-import {User, signInWithPopup, signOut} from 'firebase/auth';
+import {User, signOut} from 'firebase/auth';
 import {collection, doc, limit, onSnapshot, orderBy, query} from 'firebase/firestore';
 import {
   AlertTriangle,
@@ -64,9 +64,10 @@ import {WhatsAppIcon} from './WhatsAppIcon';
 import {
   auth,
   db,
-  googleProvider,
+  formatAuthError,
   handleFirestoreError,
   OperationType,
+  signInWithGoogleResilient,
 } from '../firebase';
 import {
   activateCityHostStatus,
@@ -919,11 +920,9 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
     setAuthError('');
     setAuthBusy(true);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGoogleResilient();
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Google sign-in could not complete. Please try again.'
-      );
+      setAuthError(formatAuthError(err));
     } finally {
       setAuthBusy(false);
     }

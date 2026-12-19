@@ -1,5 +1,5 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
-import {User, signInWithPopup} from 'firebase/auth';
+import {User} from 'firebase/auth';
 import {
   AlertTriangle,
   Award,
@@ -30,7 +30,7 @@ import {
   UsersRound,
   XCircle,
 } from 'lucide-react';
-import {ADMIN_EMAIL, auth, googleProvider, isAdminEmail} from '../firebase';
+import {ADMIN_EMAIL, formatAuthError, isAdminEmail, signInWithGoogleResilient} from '../firebase';
 import {
   adminAdjustUserReliability,
   adminCancelUserSubscription,
@@ -118,6 +118,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(false);
+  const [adminAuthBusy, setAdminAuthBusy] = useState(false);
+  const [adminAuthError, setAdminAuthError] = useState('');
   const [busyAction, setBusyAction] = useState<string>('');
   const [snapshot, setSnapshot] = useState<MasterAdminSnapshot | null>(null);
   const [integrations, setIntegrations] = useState<IntegrationStatus | null>(null);
@@ -370,13 +372,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               authorized admin Google account.
             </p>
           )}
+          {adminAuthError && (
+            <p className="text-xs text-rose-400 bg-rose-950/50 border border-rose-500/30 rounded-xl p-3">
+              {adminAuthError}
+            </p>
+          )}
           <div className="flex flex-wrap gap-3">
             <button
               type="button"
-              onClick={() => signInWithPopup(auth, googleProvider)}
-              className="px-6 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] text-sm font-semibold text-white cursor-pointer"
+              disabled={adminAuthBusy}
+              onClick={async () => {
+                setAdminAuthError('');
+                setAdminAuthBusy(true);
+                try {
+                  await signInWithGoogleResilient();
+                } catch (err) {
+                  setAdminAuthError(formatAuthError(err));
+                } finally {
+                  setAdminAuthBusy(false);
+                }
+              }}
+              className="px-6 py-3 rounded-full bg-[#7C3AED] hover:bg-[#6D28D9] disabled:opacity-50 text-sm font-semibold text-white cursor-pointer"
             >
-              Sign in with Admin Google
+              {adminAuthBusy ? 'Signing in...' : 'Sign in with Admin Google'}
             </button>
             <button
               type="button"

@@ -10,7 +10,7 @@ import {LandingPage} from './components/LandingPage';
 import {MemberFlowApp} from './components/MemberFlowApp';
 import {Navbar} from './components/Navbar';
 import {DEFAULT_USER_PROFILE, INITIAL_RECEIPTS} from './data/knousData';
-import {auth} from './firebase';
+import {auth, completePendingGoogleRedirect} from './firebase';
 import {fetchUserAccount} from './services/knousFirestore';
 import {AppView, OnboardingStep, PaymentReceipt, UserProfile} from './types/knous';
 
@@ -63,37 +63,62 @@ export default function App() {
   const [receipts, setReceipts] = useState<PaymentReceipt[]>(INITIAL_RECEIPTS);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
-      if (user) {
-        try {
-          const result = await fetchUserAccount(user.uid);
-          if (result.profile) {
-            setProfile(result.profile);
-            setActiveGroupId(result.activeGroupId);
-            if (result.profile.verified) {
-              setOnboardingStep('welcome');
+    let active = true;
+    completePendingGoogleRedirect();
+
+    const safetyTimer = setTimeout(() => {
+      if (active) setAuthReady(true);
+    }, 6000);
+
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      async (user) => {
+        if (!active) return;
+        setFirebaseUser(user);
+        if (user) {
+          try {
+            const result = await Promise.race([
+              fetchUserAccount(user.uid),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+            ]);
+            if (!active) return;
+            if (result && result.profile) {
+              setProfile(result.profile);
+              setActiveGroupId(result.activeGroupId);
+              if (result.profile.verified) {
+                setOnboardingStep('welcome');
+              }
+            } else {
+              // Pre-fill display name and optional Google photo from Google account
+              setProfile((prev) => ({
+                ...prev,
+                name: user.displayName?.split(' ')[0] || prev.name,
+                avatarUrl:
+                  user.photoURL && user.photoURL.startsWith('https://') && user.photoURL.length <= 300
+                    ? user.photoURL
+                    : prev.avatarUrl,
+              }));
             }
-          } else {
-            // Pre-fill display name and optional Google photo from Google account
-            setProfile((prev) => ({
-              ...prev,
-              name: user.displayName?.split(' ')[0] || prev.name,
-              avatarUrl:
-                user.photoURL && user.photoURL.startsWith('https://') && user.photoURL.length <= 300
-                  ? user.photoURL
-                  : prev.avatarUrl,
-            }));
+          } catch {
+            // Leave default profile if initial load fails
           }
-        } catch {
-          // Leave default profile if initial load fails
+        } else {
+          setActiveGroupId('');
         }
-      } else {
-        setActiveGroupId('');
+        clearTimeout(safetyTimer);
+        if (active) setAuthReady(true);
+      },
+      () => {
+        clearTimeout(safetyTimer);
+        if (active) setAuthReady(true);
       }
-      setAuthReady(true);
-    });
-    return unsubscribe;
+    );
+
+    return () => {
+      active = false;
+      clearTimeout(safetyTimer);
+      unsubscribe();
+    };
   }, []);
 
   const handleToggleInterest = (interest: string) => {
