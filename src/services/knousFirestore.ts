@@ -2563,6 +2563,29 @@ export async function checkDodoPaymentStatus(paymentId: string): Promise<{
   return json;
 }
 
+export async function checkDodoSubscriptionStatus(subscriptionId: string): Promise<{
+  mode: 'dodo_live' | 'config_required';
+  dodoMode?: 'test' | 'live';
+  sessionId?: string;
+  paymentId?: string;
+  subscriptionId?: string;
+  paymentStatus?: string;
+  succeeded?: boolean;
+  plan?: string;
+  missingSecrets?: string[];
+}> {
+  const headers = await getBearerAuthHeaders();
+  const res = await fetch(`/api/dodo/subscription/${encodeURIComponent(subscriptionId)}`, {
+    method: 'GET',
+    headers,
+  });
+  const json = await res.json();
+  if (!res.ok) {
+    throw new Error(json.error || 'Could not check Dodo subscription status.');
+  }
+  return json;
+}
+
 export async function cancelDodoSubscription(subscriptionId: string): Promise<{
   mode: 'dodo_live' | 'config_required';
   subscriptionId?: string;

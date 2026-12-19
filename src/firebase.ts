@@ -20,21 +20,19 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({prompt: 'select_account'});
 
-// Resolve persistence cleanly before login attempts so it never races signInWithPopup
-export const authPersistenceReady: Promise<void> = (async () => {
-  for (const mode of [
-    browserLocalPersistence,
-    browserSessionPersistence,
-    inMemoryPersistence,
-  ]) {
-    try {
-      await setPersistence(auth, mode);
-      return;
-    } catch {
-      // Try next supported persistence mode (handles mobile WebViews & strict iframes)
-    }
+// Configure persistence non-blockingly at boot (never await before signInWithPopup!)
+setPersistence(auth, browserLocalPersistence)
+  .catch(() => setPersistence(auth, browserSessionPersistence))
+  .catch(() => setPersistence(auth, inMemoryPersistence))
+  .catch(() => {});
+
+export function isTopLevelWindow(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.self === window.top;
+  } catch {
+    return false;
   }
-})();
+}
 
 export function formatAuthError(err: unknown): string {
   const code =
@@ -43,19 +41,19 @@ export function formatAuthError(err: unknown): string {
       : '';
   switch (code) {
     case 'auth/popup-blocked':
-      return 'Sign-in popup was blocked by your browser. Please allow popups for this site or open KnoUs in a regular Chrome tab and try again.';
+      return 'Your browser blocked the Google sign-in popup. Allow popups for this site and tap Continue with Google again (or use Redirect Sign-In below).';
     case 'auth/popup-closed-by-user':
       return 'Google sign-in popup was closed before finishing. Tap "Continue with Google" to try again.';
     case 'auth/cancelled-popup-request':
-      return 'Another sign-in attempt is already open. Please finish it or try again.';
+      return 'Another sign-in popup is already open. Please finish it or tap Continue with Google again.';
     case 'auth/unauthorized-domain':
       return `This domain (${typeof window !== 'undefined' ? window.location.hostname : 'current site'}) is not authorized in Firebase Authentication settings.`;
     case 'auth/network-request-failed':
       return 'Network error while reaching Google Sign-In. Check your internet connection and retry.';
     case 'auth/web-storage-unsupported':
-      return 'Browser storage is blocked or disabled. Enable cookies/storage or try outside Private/Incognito mode.';
+      return 'Browser storage/cookies are blocked. Enable cookies or try outside Incognito/Private mode.';
     case 'auth/operation-not-supported-in-this-environment':
-      return 'This embedded browser does not support Google popup login. Please open KnoUs in Chrome or Safari.';
+      return 'This embedded browser does not support Google popup login. Please open KnoUs directly in Chrome or Safari.';
     case 'auth/too-many-requests':
       return 'Too many sign-in attempts. Please wait a minute and try again.';
     default: {
@@ -65,35 +63,14 @@ export function formatAuthError(err: unknown): string {
   }
 }
 
-export async function signInWithGoogleResilient(): Promise<UserCredential | null> {
-  await Promise.race([
-    authPersistenceReady,
-    new Promise<void>((resolve) => setTimeout(resolve, 1500)),
-  ]);
-  try {
-    return await signInWithPopup(auth, googleProvider);
-  } catch (err) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as {code?: unknown}).code || '')
-        : '';
-    const isTopWindow = (() => {
-      try {
-        return typeof window !== 'undefined' && window.self === window.top;
-      } catch {
-        return false;
-      }
-    })();
-    if (
-      isTopWindow &&
-      (code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment')
-    ) {
-      await signInWithRedirect(auth, googleProvider);
-      return null;
-    }
-    throw err;
-  }
+export function signInWithGoogleResilient(): Promise<UserCredential> {
+  // MUST invoke signInWithPopup synchronously inside the click handler (no await before it)
+  // so mobile Chrome, Safari, and desktop browsers preserve user-gesture transient activation.
+  return signInWithPopup(auth, googleProvider);
+}
+
+export async function signInWithGoogleRedirectFallback(): Promise<void> {
+  await signInWithRedirect(auth, googleProvider);
 }
 
 export async function completePendingGoogleRedirect(): Promise<void> {

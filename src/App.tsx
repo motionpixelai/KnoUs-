@@ -16,16 +16,19 @@ import {AppView, OnboardingStep, PaymentReceipt, UserProfile} from './types/knou
 
 function captureInitialViewAndDodoReturn(): AppView {
   if (typeof window === 'undefined') return 'website';
-  const params = new URLSearchParams(window.location.search);
+  const normalizedSearch = window.location.search.replace(/\?/g, '&').replace(/^&/, '?');
+  const params = new URLSearchParams(normalizedSearch);
+  const pathMatch = window.location.pathname.match(/^\/dodo-return\/(verification|single|monthly)\/?$/);
+  const pathPlan = pathMatch ? pathMatch[1] : '';
   const dodoCb = params.get('dodo_checkout');
   const paymentId = params.get('payment_id') || '';
   const sessionId = params.get('session_id') || params.get('checkout_session_id') || '';
   const subscriptionId = params.get('subscription_id') || '';
-  const plan = params.get('plan') || '';
+  const plan = pathPlan || params.get('plan') || '';
   const status = params.get('status') || '';
   const verificationSessionId = params.get('verificationSessionId') || '';
 
-  if (dodoCb === '1' || paymentId || (sessionId && plan)) {
+  if (dodoCb === '1' || pathPlan || paymentId || subscriptionId || (sessionId && plan)) {
     try {
       localStorage.setItem(
         'knous_pending_dodo_return',
@@ -64,60 +67,67 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    completePendingGoogleRedirect();
 
     const safetyTimer = setTimeout(() => {
       if (active) setAuthReady(true);
     }, 6000);
 
-    const unsubscribe = onAuthStateChanged(
-      auth,
-      async (user) => {
-        if (!active) return;
-        setFirebaseUser(user);
-        if (user) {
-          try {
-            const result = await Promise.race([
-              fetchUserAccount(user.uid),
-              new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
-            ]);
-            if (!active) return;
-            if (result && result.profile) {
-              setProfile(result.profile);
-              setActiveGroupId(result.activeGroupId);
-              if (result.profile.verified) {
-                setOnboardingStep('welcome');
+    let unsubscribe: (() => void) | undefined;
+
+    (async () => {
+      await completePendingGoogleRedirect();
+      if (!active) return;
+
+      unsubscribe = onAuthStateChanged(
+        auth,
+        async (user) => {
+          if (!active) return;
+          setFirebaseUser(user);
+          if (user) {
+            try {
+              const result = await Promise.race([
+                fetchUserAccount(user.uid),
+                new Promise<null>((resolve) => setTimeout(() => resolve(null), 5000)),
+              ]);
+              if (!active) return;
+              if (result && result.profile) {
+                setProfile(result.profile);
+                setActiveGroupId(result.activeGroupId);
+                if (result.profile.verified) {
+                  setOnboardingStep('welcome');
+                }
+              } else {
+                setProfile((prev) => ({
+                  ...prev,
+                  name: user.displayName?.split(' ')[0] || prev.name,
+                  avatarUrl:
+                    user.photoURL && user.photoURL.startsWith('https://') && user.photoURL.length <= 300
+                      ? user.photoURL
+                      : prev.avatarUrl,
+                }));
               }
-            } else {
-              // Pre-fill display name and optional Google photo from Google account
-              setProfile((prev) => ({
-                ...prev,
-                name: user.displayName?.split(' ')[0] || prev.name,
-                avatarUrl:
-                  user.photoURL && user.photoURL.startsWith('https://') && user.photoURL.length <= 300
-                    ? user.photoURL
-                    : prev.avatarUrl,
-              }));
+            } catch {
+              // Leave default profile if initial load fails
             }
-          } catch {
-            // Leave default profile if initial load fails
+          } else {
+            setProfile(DEFAULT_USER_PROFILE);
+            setActiveGroupId('');
+            setReceipts(INITIAL_RECEIPTS);
           }
-        } else {
-          setActiveGroupId('');
+          clearTimeout(safetyTimer);
+          if (active) setAuthReady(true);
+        },
+        () => {
+          clearTimeout(safetyTimer);
+          if (active) setAuthReady(true);
         }
-        clearTimeout(safetyTimer);
-        if (active) setAuthReady(true);
-      },
-      () => {
-        clearTimeout(safetyTimer);
-        if (active) setAuthReady(true);
-      }
-    );
+      );
+    })();
 
     return () => {
       active = false;
       clearTimeout(safetyTimer);
-      unsubscribe();
+      if (unsubscribe) unsubscribe();
     };
   }, []);
 

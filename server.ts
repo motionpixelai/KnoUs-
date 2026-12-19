@@ -430,16 +430,55 @@ function sanitizeNum(raw: unknown, min: number, max: number, fallback: number): 
 }
 
 function getSafeCallbackBaseUrl(req: Request): string {
-  const configured = (process.env.APP_URL || '').trim();
-  if (configured.startsWith('https://') || configured.startsWith('http://')) {
-    return configured.replace(/\/+$/, '');
-  }
-  const proto = req.headers['x-forwarded-proto'] === 'https' ? 'https' : req.protocol || 'https';
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000').replace(
+  const tryOrigin = (raw: string): string => {
+    const val = raw.trim();
+    if (!val) return '';
+    try {
+      const parsed = new URL(val);
+      const isHttps = parsed.protocol === 'https:';
+      const isLocal =
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+      if (isHttps || isLocal) {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed origin
+    }
+    return '';
+  };
+
+  // Prefer the exact browser origin that initiated checkout so redirects return to the same session/domain
+  const fromOrigin = tryOrigin(String(req.headers.origin || ''));
+  if (fromOrigin) return fromOrigin;
+
+  const fromReferer = tryOrigin(String(req.headers.referer || ''));
+  if (fromReferer) return fromReferer;
+
+  const hostRaw = String(req.headers['x-forwarded-host'] || req.headers.host || '').replace(
     /[^a-zA-Z0-9.:-]/g,
     ''
   );
-  return `${proto}://${host}`;
+  if (hostRaw) {
+    const proto =
+      req.headers['x-forwarded-proto'] === 'https'
+        ? 'https'
+        : hostRaw.startsWith('localhost') || hostRaw.startsWith('127.0.0.1')
+        ? 'http'
+        : req.protocol || 'https';
+    const fromHost = tryOrigin(`${proto}://${hostRaw}`);
+    if (fromHost) return fromHost;
+  }
+
+  const configured = tryOrigin(process.env.APP_URL || '');
+  if (configured) return configured;
+
+  return 'http://localhost:3000';
+}
+
+function isDodoSucceededStatus(rawStatus: unknown): boolean {
+  const s = String(rawStatus || '').trim().toLowerCase();
+  return s === 'succeeded' || s === 'active' || s === 'paid' || s === 'completed';
 }
 
 async function fetchOsmVenues(
@@ -860,7 +899,7 @@ async function startServer() {
       .slice(0, 60);
     const customerName = rawName || user.email.split('@')[0] || 'KnoUs Member';
     const appBaseUrl = getSafeCallbackBaseUrl(req);
-    const returnUrl = `${appBaseUrl}/?dodo_checkout=1&plan=${encodeURIComponent(plan)}`;
+    const returnUrl = `${appBaseUrl}/dodo-return/${encodeURIComponent(plan)}`;
 
     try {
       const response = await fetch(`${dodo.baseUrl}/checkouts`, {
@@ -1028,10 +1067,10 @@ async function startServer() {
           data.payment_status || cachedBySession?.paymentStatus || 'pending'
         );
 
-        if (paymentId && paymentStatus !== 'succeeded') {
+        if (paymentId && !isDodoSucceededStatus(paymentStatus)) {
           const cachedByPay = verifiedDodoWebhookEvents.get(`payment:${paymentId}`);
-          if (cachedByPay && cachedByPay.paymentStatus === 'succeeded') {
-            paymentStatus = 'succeeded';
+          if (cachedByPay && isDodoSucceededStatus(cachedByPay.paymentStatus)) {
+            paymentStatus = cachedByPay.paymentStatus;
             if (!subscriptionId && cachedByPay.subscriptionId) {
               subscriptionId = cachedByPay.subscriptionId;
             }
@@ -1062,6 +1101,31 @@ async function startServer() {
           }
         }
 
+        if (subscriptionId && !isDodoSucceededStatus(paymentStatus)) {
+          const cachedBySub = verifiedDodoWebhookEvents.get(`sub:${subscriptionId}`);
+          if (cachedBySub && isDodoSucceededStatus(cachedBySub.paymentStatus)) {
+            paymentStatus = cachedBySub.paymentStatus;
+          } else {
+            try {
+              const subRes = await fetch(
+                `${dodo.baseUrl}/subscriptions/${encodeURIComponent(subscriptionId)}`,
+                {
+                  method: 'GET',
+                  headers: {Authorization: `Bearer ${dodo.apiKey}`},
+                }
+              );
+              if (subRes.ok) {
+                const subJson = (await subRes.json()) as {status?: string};
+                if (subJson.status) {
+                  paymentStatus = String(subJson.status);
+                }
+              }
+            } catch {
+              // Keep current paymentStatus
+            }
+          }
+        }
+
         res.json({
           mode: 'dodo_live',
           dodoMode: dodo.mode,
@@ -1069,7 +1133,7 @@ async function startServer() {
           paymentId,
           subscriptionId,
           paymentStatus,
-          succeeded: paymentStatus === 'succeeded' || paymentStatus === 'active',
+          succeeded: isDodoSucceededStatus(paymentStatus),
           plan: String(
             data.metadata?.plan ||
               inferPlanFromProducts(data.product_cart) ||
@@ -1191,7 +1255,116 @@ async function startServer() {
           sessionId: String(payData.checkout_session_id || cachedByPay?.sessionId || ''),
           subscriptionId: String(payData.subscription_id || cachedByPay?.subscriptionId || ''),
           paymentStatus,
-          succeeded: paymentStatus === 'succeeded' || paymentStatus === 'active',
+          succeeded: isDodoSucceededStatus(paymentStatus),
+          plan: resolvedPlan,
+        });
+      } catch {
+        res.status(502).json({error: 'Unable to reach Dodo Payments service'});
+      }
+    }
+  );
+
+  // Dodo Payments: Verify Subscription Directly by subscription_id (used when return_url includes subscription_id)
+  app.get(
+    '/api/dodo/subscription/:subscriptionId',
+    requireFirebaseAuth,
+    async (req: AuthenticatedRequest, res) => {
+      const subscriptionId = String(req.params.subscriptionId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{4,128}$/.test(subscriptionId)) {
+        res.status(400).json({error: 'Invalid subscription ID format'});
+        return;
+      }
+
+      const dodo = getDodoConfig();
+      const user = req.firebaseUser!;
+      const cachedBySub = verifiedDodoWebhookEvents.get(`sub:${subscriptionId}`);
+
+      if (!dodo.apiKey) {
+        res.status(400).json({
+          mode: 'config_required',
+          succeeded: false,
+          error: 'Dodo Payments API key is not configured on the server.',
+          missingSecrets: dodo.missingSecrets,
+        });
+        return;
+      }
+
+      try {
+        const subRes = await fetch(
+          `${dodo.baseUrl}/subscriptions/${encodeURIComponent(subscriptionId)}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${dodo.apiKey}`,
+            },
+          }
+        );
+
+        const subData = (await subRes.json()) as {
+          subscription_id?: string;
+          status?: string | null;
+          product_id?: string | null;
+          customer?: {email?: string | null};
+          metadata?: {uid?: string; plan?: string};
+          message?: string;
+        };
+
+        if (!subRes.ok) {
+          if (
+            cachedBySub &&
+            isDodoSucceededStatus(cachedBySub.paymentStatus) &&
+            (!cachedBySub.uid || cachedBySub.uid === user.uid)
+          ) {
+            res.json({
+              mode: 'dodo_live',
+              dodoMode: dodo.mode,
+              subscriptionId,
+              paymentId: cachedBySub.paymentId,
+              sessionId: cachedBySub.sessionId,
+              paymentStatus: cachedBySub.paymentStatus,
+              succeeded: true,
+              plan: cachedBySub.plan || 'monthly',
+            });
+            return;
+          }
+          res.status(400).json({
+            mode: 'dodo_live',
+            succeeded: false,
+            paymentStatus: 'failed',
+            error: subData.message || 'Subscription could not be verified with Dodo Payments.',
+          });
+          return;
+        }
+
+        if (subData.metadata?.uid && subData.metadata.uid !== user.uid) {
+          res.status(403).json({error: 'Subscription belongs to a different member'});
+          return;
+        }
+        if (
+          !subData.metadata?.uid &&
+          subData.customer?.email &&
+          subData.customer.email.toLowerCase() !== user.email.toLowerCase()
+        ) {
+          res.status(403).json({error: 'Subscription email mismatch'});
+          return;
+        }
+
+        const subStatus = String(subData.status || cachedBySub?.paymentStatus || 'pending');
+        const resolvedPlan = String(
+          subData.metadata?.plan ||
+            (subData.product_id === dodo.products.monthly ? 'monthly' : '') ||
+            cachedBySub?.plan ||
+            'monthly'
+        );
+
+        res.json({
+          mode: 'dodo_live',
+          dodoMode: dodo.mode,
+          subscriptionId: String(subData.subscription_id || subscriptionId),
+          paymentId: String(cachedBySub?.paymentId || ''),
+          sessionId: String(cachedBySub?.sessionId || ''),
+          paymentStatus: subStatus,
+          succeeded: isDodoSucceededStatus(subStatus),
           plan: resolvedPlan,
         });
       } catch {
