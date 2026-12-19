@@ -2152,6 +2152,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       className="px-3.5 py-2 rounded-lg bg-[#141418] border border-white/10 text-xs text-white placeholder:text-zinc-500"
                     />
                   </div>
+                  <input
+                    type="url"
+                    value={perkMapUrl}
+                    onChange={(e) => setPerkMapUrl(e.target.value)}
+                    placeholder="Optional OpenStreetMap / Google Maps URL (https://...)"
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#141418] border border-white/10 text-xs text-white placeholder:text-zinc-500"
+                  />
                   <div className="flex flex-col sm:flex-row gap-2.5">
                     <input
                       type="text"

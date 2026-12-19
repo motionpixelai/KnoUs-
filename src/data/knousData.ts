@@ -214,7 +214,11 @@ export const DEFAULT_USER_PROFILE: UserProfile = {
   isCityHost: false,
   referredByCode: '',
   membershipPlan: 'free_first',
-  nextBillingDate: 'Jan 16, 2027',
+  nextBillingDate: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toLocaleDateString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  }),
   membershipCancelled: false,
   dodoSubscriptionId: '',
   dodoLastSessionId: '',
@@ -351,7 +355,11 @@ export const STARTER_PARTNER_PERKS = [
 export const INITIAL_RECEIPTS: PaymentReceipt[] = [
   {
     id: 'rcpt-100',
-    date: 'Dec 16, 2026',
+    date: new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    }),
     label: 'First Verified Group Meetup',
     amount: '$0.00',
     status: 'Complimentary',

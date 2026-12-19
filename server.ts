@@ -19,7 +19,7 @@ Facts about KnoUs you must follow accurately:
 - KnoUs is an 18+ Government ID-verified real-life friendship platform connecting small 5–6 person groups around shared hobbies in public places (cafes, parks, libraries, community halls). Launching in Austin, Texas and global cities.
 - Strictly NON-DATING: platonic friendships only, public places only for first meetups, never private homes/hotel rooms. KnoUs does not book tables or reserve restaurants.
 - Pricing:
-  • $2.99 USD one-time non-refundable Identity & Safety Verification fee (powered by Didit ID + live selfie check).
+  • $2.99 USD one-time non-refundable Identity & Safety Verification fee (18+ DOB & live camera presence check processed securely via Dodo Payments — zero government ID photos stored).
   • Your 1st verified group meetup is FREE ($0.00).
   • After that: $3.99 USD Single Meetup Pass OR $14.99 USD/month Unlimited Monthly Membership (cancel anytime).
 - Core features:
@@ -838,15 +838,51 @@ async function startServer() {
         : userMessage;
 
     try {
-      const interaction = await geminiClient.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: promptText,
-        system_instruction: KNOUS_ASSISTANT_SYSTEM_PROMPT,
-        generation_config: {thinking_level: 'low'},
-        store: false,
-      });
+      const assistantModels = ['gemini-helium', 'gemini-3.5-flash-lite'] as const;
+      let interaction: Awaited<ReturnType<typeof geminiClient.interactions.create>> | null = null;
+      let lastErr: unknown = null;
 
-      const reply = (interaction.output_text || '').trim();
+      for (const modelName of assistantModels) {
+        try {
+          interaction = await geminiClient.interactions.create({
+            model: modelName,
+            input: promptText,
+            system_instruction: KNOUS_ASSISTANT_SYSTEM_PROMPT,
+            generation_config: {thinking_level: 'low'},
+            store: false,
+          });
+          break;
+        } catch (modelErr: unknown) {
+          lastErr = modelErr;
+          const errMsg = modelErr instanceof Error ? modelErr.message : String(modelErr || '');
+          const isTransient =
+            errMsg.includes('503') ||
+            errMsg.includes('service_unavailable') ||
+            errMsg.includes('429') ||
+            errMsg.includes('RESOURCE_EXHAUSTED');
+          if (!isTransient) throw modelErr;
+        }
+      }
+
+      if (!interaction) {
+        throw lastErr instanceof Error ? lastErr : new Error('Unable to reach Gemini AI service.');
+      }
+
+      let reply = (interaction.output_text || '').trim();
+      if (!reply && Array.isArray((interaction as {steps?: unknown[]}).steps)) {
+        const steps = (interaction as {
+          steps?: Array<{type?: string; content?: Array<{type?: string; text?: string}>}>;
+        }).steps;
+        if (steps) {
+          reply = steps
+            .filter((s) => s.type === 'model_output')
+            .flatMap((s) => s.content || [])
+            .filter((c) => c.type === 'text' && typeof c.text === 'string')
+            .map((c) => c.text || '')
+            .join('')
+            .trim();
+        }
+      }
       if (!reply) {
         res.status(502).json({error: 'AI Assistant returned an empty response. Please try again.'});
         return;

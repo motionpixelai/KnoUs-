@@ -600,7 +600,11 @@ service cloud.firestore {
             isOwner(userId) &&
             isBoundedAttendanceUserUpdate(incoming(), existing()) &&
             isValidHostUnlockUser(incoming(), existing()) &&
+            (!('uid' in incoming().diff(existing()).addedKeys()) || incoming().uid == request.auth.uid) &&
+            (!('accountStatus' in incoming().diff(existing()).addedKeys()) || incoming().accountStatus == 'active') &&
+            (!('createdAt' in incoming().diff(existing()).addedKeys()) || incoming().createdAt == request.time) &&
             incoming().diff(existing()).addedKeys().hasOnly([
+              'uid', 'email', 'accountStatus', 'createdAt',
               'firstName', 'dob', 'gender', 'city', 'language', 'avatarUrl',
               'interests', 'vibeTags', 'selectedSlot', 'agePreference', 'distanceKm',
               'groupMode', 'locationGranted', 'areaLabel', 'approxLat', 'approxLng',
@@ -687,7 +691,10 @@ service cloud.firestore {
             isOwner(userId) &&
             isBoundedAttendanceUserUpdate(incoming(), existing()) &&
             isValidHostUnlockUser(incoming(), existing()) &&
+            (!('uid' in incoming().diff(existing()).addedKeys()) || incoming().uid == request.auth.uid) &&
+            (!('accountStatus' in incoming().diff(existing()).addedKeys()) || incoming().accountStatus == 'active') &&
             incoming().diff(existing()).addedKeys().hasOnly([
+              'uid', 'accountStatus',
               'firstName', 'ageBracket', 'approxAge', 'gender', 'city',
               'areaLabel', 'approxLat', 'approxLng', 'language', 'avatarUrl',
               'interests', 'vibeTags', 'selectedSlot', 'groupMode', 'verified',

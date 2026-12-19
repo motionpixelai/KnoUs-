@@ -75,6 +75,7 @@ import {
   activateCityHostStatus,
   advanceClubWeek,
   cancelDodoSubscription,
+  cancelMonthlyProrated,
   checkDiditVerificationDecision,
   checkDodoCheckoutStatus,
   checkDodoPaymentStatus,
@@ -117,6 +118,7 @@ import {
   proposeGroupVenue,
   recordOwnAttendanceOutcome,
   redeemReferralCode,
+  refundSingleMeetupPass,
   saveMemberShowcase,
   saveUserAccount,
   sendClubChatMessage,
@@ -316,6 +318,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
   // Dashboard active tab & matching state
   const [activeTab, setActiveTab] = useState<MemberTab>('home');
   const [matchingBusy, setMatchingBusy] = useState(false);
+  const [matchingError, setMatchingError] = useState('');
 
   // Live Firestore Group, Members, Chat & Connections
   const [liveGroup, setLiveGroup] = useState<SocialGroup | null>(null);
@@ -1755,6 +1758,80 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
     }
   };
 
+  const handleRefundSinglePass = async () => {
+    if (!firebaseUser || !profile.lastPaymentId) return;
+    setDodoBusy(true);
+    setDodoNotice('');
+    try {
+      const res = await refundSingleMeetupPass(profile.lastPaymentId);
+      const todayLabel = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+      const updated: UserProfile = {
+        ...profile,
+        singlePassCredits: Math.max(0, (profile.singlePassCredits || 1) - 1),
+        singlePassRefundable: false,
+        membershipPlan: 'free_first',
+        refundedAmountLabel: res.refundAmountUsd || '$3.99',
+      };
+      setProfile(updated);
+      await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', updated, activeGroupId);
+      await createBillingReceipt(firebaseUser.uid, {
+        dateLabel: todayLabel,
+        label: 'Single Meetup Pass Refund',
+        amount: `-${res.refundAmountUsd || '$3.99'}`,
+        status: 'Refunded',
+        note: res.note || `Refunded Dodo payment ${profile.lastPaymentId}`,
+      });
+      setDodoNotice(`✓ ${res.note || 'Single meetup pass refund processed.'}`);
+    } catch (err) {
+      setDodoNotice(err instanceof Error ? err.message : 'Could not process single pass refund.');
+    } finally {
+      setDodoBusy(false);
+    }
+  };
+
+  const handleProratedCancelMonthly = async () => {
+    if (!firebaseUser || !profile.dodoSubscriptionId || !profile.lastPaymentId) return;
+    setDodoBusy(true);
+    setDodoNotice('');
+    try {
+      const res = await cancelMonthlyProrated(
+        profile.dodoSubscriptionId,
+        profile.lastPaymentId,
+        profile.monthlyMeetupsUsed || 0
+      );
+      const todayLabel = new Date().toLocaleDateString('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+      });
+      const updated: UserProfile = {
+        ...profile,
+        membershipCancelled: true,
+        refundedAmountLabel: res.refundAmountUsd || '',
+      };
+      setProfile(updated);
+      await saveUserAccount(firebaseUser.uid, firebaseUser.email || '', updated, activeGroupId);
+      await createBillingReceipt(firebaseUser.uid, {
+        dateLabel: todayLabel,
+        label: 'Monthly Membership Prorated Cancellation',
+        amount: res.refundCents > 0 ? `-${res.refundAmountUsd}` : '$0.00',
+        status: res.refundCents > 0 ? 'Refunded' : 'Cancelled',
+        note: res.note || `Subscription ${profile.dodoSubscriptionId} cancelled`,
+      });
+      setDodoNotice(`✓ ${res.note}`);
+    } catch (err) {
+      setDodoNotice(
+        err instanceof Error ? err.message : 'Could not process prorated cancellation.'
+      );
+    } finally {
+      setDodoBusy(false);
+    }
+  };
+
   const completeVerificationRecord = async (sourceProfile: UserProfile) => {
     stopCameraStream();
     setVerifyingProgress(true);
@@ -1818,11 +1895,16 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
 
   const handleFindOrJoinGroup = async () => {
     setMatchingBusy(true);
+    setMatchingError('');
     try {
       const gid = await findOrCreateMatchedGroup(firebaseUser.uid, profile);
       setActiveGroupId(gid);
       setProfile((p) => ({...p, leftGroup: false, activeGroupId: gid}));
       setActiveTab('group');
+    } catch (err) {
+      setMatchingError(
+        err instanceof Error ? err.message : 'Could not match into a group right now. Please try again.'
+      );
     } finally {
       setMatchingBusy(false);
     }
@@ -3450,6 +3532,9 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                     >
                       {matchingBusy ? 'Matching in Firestore...' : 'Find / Join Matched Group'}
                     </button>
+                    {matchingError && (
+                      <p className="mt-3 text-xs text-rose-400">{matchingError}</p>
+                    )}
                   </>
                 ) : (
                   <>
@@ -3813,6 +3898,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                 >
                   {matchingBusy ? 'Matching...' : 'Find / Join Matched Group'}
                 </button>
+                {matchingError && <p className="text-xs text-rose-600">{matchingError}</p>}
               </div>
             ) : (
               <>
@@ -5384,16 +5470,47 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                   </div>
                 )}
 
-                {profile.membershipPlan === 'monthly' && !profile.membershipCancelled && (
-                  <button
-                    type="button"
-                    disabled={dodoBusy}
-                    onClick={handleCancelMonthlyMembership}
-                    className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer disabled:opacity-50"
-                  >
-                    Cancel Monthly Membership (Keep access until {profile.nextBillingDate})
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-4">
+                  {profile.membershipPlan === 'single' &&
+                    (profile.singlePassCredits ?? 0) > 0 &&
+                    profile.singlePassRefundable &&
+                    profile.lastPaymentId && (
+                      <button
+                        type="button"
+                        disabled={dodoBusy}
+                        onClick={handleRefundSinglePass}
+                        className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        Request Full Refund for Unused $3.99 Single Pass
+                      </button>
+                    )}
+
+                  {profile.membershipPlan === 'monthly' && !profile.membershipCancelled && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={dodoBusy}
+                        onClick={handleCancelMonthlyMembership}
+                        className="text-xs font-semibold text-rose-600 hover:underline cursor-pointer disabled:opacity-50"
+                      >
+                        Cancel Monthly Membership (Keep access until {profile.nextBillingDate})
+                      </button>
+                      {profile.dodoSubscriptionId &&
+                        profile.lastPaymentId &&
+                        (profile.monthlyMeetupsUsed ?? 0) < (profile.monthlyMeetupLimit ?? 4) && (
+                          <button
+                            type="button"
+                            disabled={dodoBusy}
+                            onClick={handleProratedCancelMonthly}
+                            className="text-xs font-semibold text-[#7C3AED] hover:underline cursor-pointer disabled:opacity-50"
+                          >
+                            Cancel Immediately &amp; Claim Prorated Refund ({profile.monthlyMeetupsUsed ?? 0}/
+                            {profile.monthlyMeetupLimit ?? 4} used)
+                          </button>
+                        )}
+                    </>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -6269,6 +6386,58 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
                     <p className="text-xs text-zinc-400">Immutable Firestore ledger</p>
                   </div>
                 </div>
+
+                {(dodoNotice ||
+                  (profile.membershipPlan === 'single' &&
+                    (profile.singlePassCredits ?? 0) > 0 &&
+                    profile.singlePassRefundable &&
+                    profile.lastPaymentId) ||
+                  (profile.membershipPlan === 'monthly' && !profile.membershipCancelled)) && (
+                  <div className="p-5 rounded-2xl bg-[#0B0B0D] border border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <span className="text-zinc-300">
+                      {dodoNotice || 'Manage active pass refunds or subscription cancellation:'}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-3">
+                      {profile.membershipPlan === 'single' &&
+                        (profile.singlePassCredits ?? 0) > 0 &&
+                        profile.singlePassRefundable &&
+                        profile.lastPaymentId && (
+                          <button
+                            type="button"
+                            disabled={dodoBusy}
+                            onClick={handleRefundSinglePass}
+                            className="px-4 py-2 rounded-full bg-rose-600/20 border border-rose-500/30 text-rose-300 hover:bg-rose-600/30 font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Refund Unused Single Pass
+                          </button>
+                        )}
+                      {profile.membershipPlan === 'monthly' && !profile.membershipCancelled && (
+                        <>
+                          <button
+                            type="button"
+                            disabled={dodoBusy}
+                            onClick={handleCancelMonthlyMembership}
+                            className="px-4 py-2 rounded-full bg-rose-600/20 border border-rose-500/30 text-rose-300 hover:bg-rose-600/30 font-semibold cursor-pointer disabled:opacity-50"
+                          >
+                            Cancel Monthly Renewal
+                          </button>
+                          {profile.dodoSubscriptionId &&
+                            profile.lastPaymentId &&
+                            (profile.monthlyMeetupsUsed ?? 0) < (profile.monthlyMeetupLimit ?? 4) && (
+                              <button
+                                type="button"
+                                disabled={dodoBusy}
+                                onClick={handleProratedCancelMonthly}
+                                className="px-4 py-2 rounded-full bg-[#9D4EDD]/20 border border-[#9D4EDD]/30 text-[#D8B4FE] hover:bg-[#9D4EDD]/30 font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                Prorated Cancel &amp; Refund
+                              </button>
+                            )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 <div className="p-6 rounded-2xl bg-[#0B0B0D] border border-white/10 space-y-4">
                   <h3 className="font-display text-lg font-bold">Billing Receipts Ledger</h3>

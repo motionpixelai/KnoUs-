@@ -719,6 +719,11 @@ export async function findOrCreateMatchedGroup(
           activeGroupId: groupId,
           updatedAt: serverTimestamp(),
         });
+      } else {
+        await updateDoc(doc(db, 'memberProfiles', uid), {
+          activeGroupId: groupId,
+          updatedAt: serverTimestamp(),
+        });
       }
       return groupId;
     }
@@ -2238,9 +2243,14 @@ export async function activateCityHostStatus(
     });
     await batch.commit();
 
+    const todayLabel = new Date().toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
     await createBillingReceipt(uid, {
       id: 'rcpt-city-host',
-      dateLabel: 'Dec 16, 2026',
+      dateLabel: todayLabel,
       label: 'Verified City Host Pass',
       amount: '$0.00',
       status: 'Complimentary',
