@@ -30,7 +30,14 @@ import {
   UsersRound,
   XCircle,
 } from 'lucide-react';
-import {ADMIN_EMAIL, formatAuthError, isAdminEmail, signInWithGoogleResilient} from '../firebase';
+import {
+  ADMIN_EMAIL,
+  formatAuthError,
+  isAdminEmail,
+  isTopLevelWindow,
+  signInWithGoogleRedirectFallback,
+  signInWithGoogleResilient,
+} from '../firebase';
 import {
   adminAdjustUserReliability,
   adminCancelUserSubscription,
@@ -385,11 +392,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 const loginPromise = signInWithGoogleResilient();
                 setAdminAuthError('');
                 setAdminAuthBusy(true);
+                const stallTimer = setTimeout(() => setAdminAuthBusy(false), 15000);
                 try {
                   await loginPromise;
                 } catch (err) {
                   setAdminAuthError(formatAuthError(err));
                 } finally {
+                  clearTimeout(stallTimer);
                   setAdminAuthBusy(false);
                 }
               }}
@@ -397,6 +406,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             >
               {adminAuthBusy ? 'Signing in...' : 'Sign in with Admin Google'}
             </button>
+            {isTopLevelWindow() ? (
+              <button
+                type="button"
+                disabled={adminAuthBusy}
+                onClick={async () => {
+                  setAdminAuthError('');
+                  setAdminAuthBusy(true);
+                  try {
+                    await signInWithGoogleRedirectFallback();
+                  } catch (err) {
+                    setAdminAuthError(formatAuthError(err));
+                    setAdminAuthBusy(false);
+                  }
+                }}
+                className="px-5 py-3 rounded-full border border-white/15 text-xs font-semibold text-zinc-200 hover:bg-white/10 cursor-pointer"
+              >
+                Use Google Redirect
+              </button>
+            ) : (
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '#'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-5 py-3 rounded-full border border-white/15 text-xs font-semibold text-zinc-200 hover:bg-white/10"
+              >
+                Open in Full Tab ↗
+              </a>
+            )}
             <button
               type="button"
               onClick={onBackToWebsite}

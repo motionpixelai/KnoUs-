@@ -941,11 +941,15 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
     const signInPromise = signInWithGoogleResilient();
     setAuthError('');
     setAuthBusy(true);
+    const stallTimer = setTimeout(() => {
+      setAuthBusy(false);
+    }, 15000);
     try {
       await signInPromise;
     } catch (err) {
       setAuthError(formatAuthError(err));
     } finally {
+      clearTimeout(stallTimer);
       setAuthBusy(false);
     }
   };
@@ -1357,8 +1361,7 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
 
   // Real Google Sign-In Gate
   if (!firebaseUser) {
-    const showRedirectFallback =
-      isTopLevelWindow() && authError.toLowerCase().includes('popup');
+    const isTopLevel = isTopLevelWindow();
     return (
       <div className="min-h-[calc(100vh-4rem)] bg-[#0B0B0D] text-white flex items-center justify-center p-6">
         <div className="max-w-md w-full p-8 md:p-10 rounded-3xl bg-[#141418] border border-white/10 space-y-6">
@@ -1390,15 +1393,24 @@ export const MemberFlowApp: React.FC<MemberFlowAppProps> = ({
             {authBusy ? 'Signing in...' : 'Continue with Google'}
           </button>
 
-          {showRedirectFallback && (
+          {isTopLevel ? (
             <button
               type="button"
               disabled={authBusy}
               onClick={handleGoogleRedirectSignIn}
               className="w-full py-2.5 px-5 rounded-full border border-white/15 hover:bg-white/10 disabled:opacity-50 text-xs font-semibold text-zinc-200 transition-colors cursor-pointer"
             >
-              Popup Blocked? Sign in via Redirect
+              Popup Blocked? Sign in via Google Redirect
             </button>
+          ) : (
+            <a
+              href={typeof window !== 'undefined' ? window.location.href : '#'}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="block w-full text-center py-2.5 px-5 rounded-full border border-white/15 hover:bg-white/10 text-xs font-semibold text-zinc-200 transition-colors"
+            >
+              Popup Blocked on Mobile? Open App in Full Tab ↗
+            </a>
           )}
 
           <button

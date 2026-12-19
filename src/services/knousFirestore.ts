@@ -108,6 +108,7 @@ export async function compressImageFileToDataUrl(
 export function computeExactAge(dob: string): number {
   if (!dob) return 27;
   const birth = new Date(dob);
+  if (Number.isNaN(birth.getTime())) return 27;
   const today = new Date();
   let age = today.getFullYear() - birth.getFullYear();
   const m = today.getMonth() - birth.getMonth();
@@ -368,9 +369,24 @@ export async function saveUserAccount(
   const approxLat = Math.round((Number(profile.approxLat) || 30.27) * 100) / 100;
   const approxLng = Math.round((Number(profile.approxLng) || -97.74) * 100) / 100;
 
+  const rawDob = cleanStr(profile.dob, 20, '1997-06-14');
+  const safeDob = rawDob.length >= 4 ? rawDob : '1997-06-14';
+  const safeGroupMode: 'mixed' | 'women_only' =
+    profile.groupMode === 'women_only' ? 'women_only' : 'mixed';
+  const safeMembershipPlan: 'free_first' | 'single' | 'monthly' =
+    profile.membershipPlan === 'single' || profile.membershipPlan === 'monthly'
+      ? profile.membershipPlan
+      : 'free_first';
+  const safeLastPaymentPlan: '' | 'verification' | 'single' | 'monthly' =
+    profile.lastPaymentPlan === 'verification' ||
+    profile.lastPaymentPlan === 'single' ||
+    profile.lastPaymentPlan === 'monthly'
+      ? profile.lastPaymentPlan
+      : '';
+
   const commonUserFields = {
     firstName: cleanStr(profile.name, 40, 'Member'),
-    dob: cleanStr(profile.dob, 20, '1997-06-14'),
+    dob: safeDob,
     gender: cleanStr(profile.gender, 30, 'Prefer not to say'),
     city: cleanStr(profile.city, 60, 'Austin, Texas'),
     language: cleanStr(profile.language, 50, 'English'),
@@ -380,7 +396,7 @@ export async function saveUserAccount(
     selectedSlot: cleanStr(profile.selectedSlot, 60, 'Sat 10:30 AM · Morning Coffee & Walk'),
     agePreference: cleanStr(profile.agePreference, 30, '±6 years'),
     distanceKm: Math.min(100, Math.max(1, Number(profile.distanceKm) || 10)),
-    groupMode: profile.groupMode,
+    groupMode: safeGroupMode,
     locationGranted: Boolean(profile.locationGranted),
     areaLabel: cleanStr(profile.areaLabel, 120, 'Central Zone'),
     approxLat,
@@ -392,7 +408,7 @@ export async function saveUserAccount(
     verificationSessionId: cleanStr(profile.verificationSessionId, 80, ''),
     livenessChecked: Boolean(profile.livenessChecked),
     referredByCode: cleanStr(profile.referredByCode || '', 40, ''),
-    membershipPlan: profile.membershipPlan,
+    membershipPlan: safeMembershipPlan,
     nextBillingDate: cleanStr(profile.nextBillingDate, 30, 'Jan 16, 2027'),
     membershipCancelled: Boolean(profile.membershipCancelled),
     dodoSubscriptionId: cleanStr(profile.dodoSubscriptionId || '', 128, ''),
@@ -402,7 +418,7 @@ export async function saveUserAccount(
     monthlyMeetupsUsed: Math.max(0, Math.min(10, Number(profile.monthlyMeetupsUsed) || 0)),
     monthlyMeetupLimit: Math.max(1, Math.min(10, Number(profile.monthlyMeetupLimit) || 3)),
     lastPaymentId: cleanStr(profile.lastPaymentId || '', 128, ''),
-    lastPaymentPlan: profile.lastPaymentPlan || '',
+    lastPaymentPlan: safeLastPaymentPlan,
     refundedAmountLabel: cleanStr(profile.refundedAmountLabel || '', 30, ''),
     showUpStreak: Math.max(0, Math.min(500, Number(profile.showUpStreak) || 0)),
     vibeCompliments: Array.isArray(profile.vibeCompliments)

@@ -72,62 +72,57 @@ export default function App() {
       if (active) setAuthReady(true);
     }, 9000);
 
-    let unsubscribe: (() => void) | undefined;
+    void completePendingGoogleRedirect();
 
-    (async () => {
-      await completePendingGoogleRedirect();
-      if (!active) return;
-
-      unsubscribe = onAuthStateChanged(
-        auth,
-        async (user) => {
-          if (!active) return;
-          setFirebaseUser(user);
-          if (user) {
-            try {
-              const result = await Promise.race([
-                fetchUserAccount(user.uid),
-                new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
-              ]);
-              if (!active) return;
-              if (result && result.profile) {
-                setProfile(result.profile);
-                setActiveGroupId(result.activeGroupId);
-                if (result.profile.verified) {
-                  setOnboardingStep('welcome');
-                }
-              } else {
-                setProfile((prev) => ({
-                  ...prev,
-                  name: user.displayName?.split(' ')[0] || prev.name,
-                  avatarUrl:
-                    user.photoURL && user.photoURL.startsWith('https://') && user.photoURL.length <= 300
-                      ? user.photoURL
-                      : prev.avatarUrl,
-                }));
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      async (user) => {
+        if (!active) return;
+        setFirebaseUser(user);
+        if (user) {
+          try {
+            const result = await Promise.race([
+              fetchUserAccount(user.uid),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000)),
+            ]);
+            if (!active) return;
+            if (result && result.profile) {
+              setProfile(result.profile);
+              setActiveGroupId(result.activeGroupId);
+              if (result.profile.verified) {
+                setOnboardingStep('welcome');
               }
-            } catch {
-              // Leave default profile if initial load fails
+            } else {
+              setProfile((prev) => ({
+                ...prev,
+                name: user.displayName?.split(' ')[0] || prev.name,
+                avatarUrl:
+                  user.photoURL && user.photoURL.startsWith('https://') && user.photoURL.length <= 300
+                    ? user.photoURL
+                    : prev.avatarUrl,
+              }));
             }
-          } else {
-            setProfile(DEFAULT_USER_PROFILE);
-            setActiveGroupId('');
-            setReceipts(INITIAL_RECEIPTS);
+          } catch {
+            // Leave default profile if initial load fails
           }
-          clearTimeout(safetyTimer);
-          if (active) setAuthReady(true);
-        },
-        () => {
-          clearTimeout(safetyTimer);
-          if (active) setAuthReady(true);
+        } else {
+          setProfile(DEFAULT_USER_PROFILE);
+          setActiveGroupId('');
+          setReceipts(INITIAL_RECEIPTS);
         }
-      );
-    })();
+        clearTimeout(safetyTimer);
+        if (active) setAuthReady(true);
+      },
+      () => {
+        clearTimeout(safetyTimer);
+        if (active) setAuthReady(true);
+      }
+    );
 
     return () => {
       active = false;
       clearTimeout(safetyTimer);
-      if (unsubscribe) unsubscribe();
+      unsubscribe();
     };
   }, []);
 

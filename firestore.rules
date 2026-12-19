@@ -600,7 +600,7 @@ service cloud.firestore {
             isOwner(userId) &&
             isBoundedAttendanceUserUpdate(incoming(), existing()) &&
             isValidHostUnlockUser(incoming(), existing()) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
+            incoming().diff(existing()).addedKeys().hasOnly([
               'firstName', 'dob', 'gender', 'city', 'language', 'avatarUrl',
               'interests', 'vibeTags', 'selectedSlot', 'agePreference', 'distanceKm',
               'groupMode', 'locationGranted', 'areaLabel', 'approxLat', 'approxLng',
@@ -611,7 +611,20 @@ service cloud.firestore {
               'dodoSubscriptionId', 'dodoLastSessionId',
               'singlePassCredits', 'singlePassRefundable', 'monthlyMeetupsUsed', 'monthlyMeetupLimit',
               'lastPaymentId', 'lastPaymentPlan', 'refundedAmountLabel', 'showUpStreak', 'vibeCompliments',
-              'blockedMemberIds', 'activeGroupId', 'updatedAt'
+              'blockedMemberIds', 'updatedAt'
+            ]) &&
+            incoming().diff(existing()).changedKeys().hasOnly([
+              'firstName', 'dob', 'gender', 'city', 'language', 'avatarUrl',
+              'interests', 'vibeTags', 'selectedSlot', 'agePreference', 'distanceKm',
+              'groupMode', 'locationGranted', 'areaLabel', 'approxLat', 'approxLng',
+              'verified', 'verificationPaid', 'verificationMethod', 'verificationCountry',
+              'verificationSessionId', 'livenessChecked',
+              'reliabilityScore', 'meetupsAttended', 'noShowCount', 'isCityHost', 'referredByCode',
+              'membershipPlan', 'nextBillingDate', 'membershipCancelled',
+              'dodoSubscriptionId', 'dodoLastSessionId',
+              'singlePassCredits', 'singlePassRefundable', 'monthlyMeetupsUsed', 'monthlyMeetupLimit',
+              'lastPaymentId', 'lastPaymentPlan', 'refundedAmountLabel', 'showUpStreak', 'vibeCompliments',
+              'blockedMemberIds', 'updatedAt'
             ])
           )
         );
@@ -668,13 +681,20 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(userId) && isValidMemberPublicProfile(incoming()) &&
-        incoming().uid == existing().uid &&
+        (!('uid' in existing()) || incoming().uid == existing().uid) &&
         incoming().updatedAt == request.time && (
           isAdmin() || (
             isOwner(userId) &&
             isBoundedAttendanceUserUpdate(incoming(), existing()) &&
             isValidHostUnlockUser(incoming(), existing()) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
+            incoming().diff(existing()).addedKeys().hasOnly([
+              'firstName', 'ageBracket', 'approxAge', 'gender', 'city',
+              'areaLabel', 'approxLat', 'approxLng', 'language', 'avatarUrl',
+              'interests', 'vibeTags', 'selectedSlot', 'groupMode', 'verified',
+              'reliabilityScore', 'meetupsAttended', 'noShowCount', 'isCityHost',
+              'activeGroupId', 'updatedAt'
+            ]) &&
+            incoming().diff(existing()).changedKeys().hasOnly([
               'firstName', 'ageBracket', 'approxAge', 'gender', 'city',
               'areaLabel', 'approxLat', 'approxLng', 'language', 'avatarUrl',
               'interests', 'vibeTags', 'selectedSlot', 'groupMode', 'verified',
